@@ -88,6 +88,8 @@ export class GitHubClient {
   readonly #options: GitHubClientOptions;
   readonly #fetch: typeof fetch;
   readonly #baseUrl: string;
+  /** Set once GitHub rejects the token (401): every later call goes out unauthenticated. */
+  #tokenRejected = false;
 
   constructor(options: GitHubClientOptions = {}) {
     this.#options = options;
@@ -128,15 +130,25 @@ export class GitHubClient {
     );
   }
 
-  async #request<T>(path: string): Promise<T> {
-    const headers: Record<string, string> = {
-      accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28',
-      'user-agent': this.#options.userAgent ?? 'OutreachGraph',
-    };
-    if (this.#options.token) headers.authorization = `Bearer ${this.#options.token}`;
+  /** True after GitHub answered 401 to the configured token; calls continue without it. */
+  get tokenRejected(): boolean {
+    return this.#tokenRejected;
+  }
 
-    const response = await this.#fetch(`${this.#baseUrl}${path}`, { headers });
+  async #request<T>(path: string): Promise<T> {
+    const useToken = Boolean(this.#options.token) && !this.#tokenRejected;
+    let response = await this.#send(path, useToken);
+
+    // A revoked or expired token makes GitHub refuse even public reads with 401,
+    // while the same read works without auth (60/hr, search 10/min). Drop the
+    // token for the rest of this client's life instead of failing every source.
+    if (response.status === 401 && useToken) {
+      this.#tokenRejected = true;
+      console.warn(
+        'GitHub rejected GITHUB_TOKEN (401 Bad credentials); continuing unauthenticated. Replace the token.',
+      );
+      response = await this.#send(path, false);
+    }
 
     if (response.status === 404) throw new GitHubNotFoundError(path);
 
@@ -150,6 +162,16 @@ export class GitHubClient {
     }
 
     return (await response.json()) as T;
+  }
+
+  #send(path: string, withToken: boolean): Promise<Response> {
+    const headers: Record<string, string> = {
+      accept: 'application/vnd.github+json',
+      'x-github-api-version': '2022-11-28',
+      'user-agent': this.#options.userAgent ?? 'OutreachGraph',
+    };
+    if (withToken && this.#options.token) headers.authorization = `Bearer ${this.#options.token}`;
+    return this.#fetch(`${this.#baseUrl}${path}`, { headers });
   }
 }
 
