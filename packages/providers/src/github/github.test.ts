@@ -372,7 +372,9 @@ describe('revoked token', () => {
 
   test('a 401 without a token is still an error', async () => {
     const fetchImpl = (async () =>
-      new Response('{"message":"Requires authentication"}', { status: 401 })) as unknown as typeof fetch;
+      new Response('{"message":"Requires authentication"}', {
+        status: 401,
+      })) as unknown as typeof fetch;
     const client = new GitHubClient({ fetchImpl });
     await expect(client.searchRepos('x')).rejects.toThrow('GitHub 401');
   });
