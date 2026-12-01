@@ -177,7 +177,7 @@ async function pendingCards(db: Client, personId: string) {
 }
 
 describe('find_email', () => {
-  test('a pattern learned from a colleague is promoted even with port 25 blocked', async () => {
+  test('a pattern learned from a colleague is recorded, not sent, with port 25 blocked', async () => {
     const db = await setup('find-email-derived');
     await linkedInOnly(db);
     await colleague(db, 'Bob Jones', 'bob.jones@acme.com');
@@ -192,7 +192,9 @@ describe('find_email', () => {
     expect(result.smtp).toBe('unavailable (connect_failed)');
     expect(result.confidence).toBeGreaterThanOrEqual(PROMOTE_THRESHOLD);
 
-    // Sendable, but marked as the product's inference and not verified.
+    // Recorded as the product's inference, not verified, and so not sendable:
+    // in production unverified guesses bounced at 33% (4 of 12) against a 5%
+    // breaker that stops the whole mailbox.
     expect(await personEmails(db, PERSON)).toEqual([
       { address: 'priya.raman@acme.com', source: 'pattern', verified: 0 },
     ]);
@@ -208,12 +210,10 @@ describe('find_email', () => {
       learnedFrom: 1,
     });
 
-    // The held LinkedIn card is replaced by an email one on the same run.
-    expect(result.recommendationIds).toHaveLength(1);
+    // No email card until a mail server confirms the address.
+    expect(result.recommendationIds).toHaveLength(0);
     const cards = await pendingCards(db, PERSON);
-    expect(cards).toHaveLength(1);
-    expect(cards[0]?.network).toBe('email');
-    expect(cards[0]?.policy_status).not.toBe('manual_only');
+    expect(cards.some((card) => card.network === 'email')).toBe(false);
   });
 
   test('a guess the mail server confirms on a strict domain is promoted as verified', async () => {

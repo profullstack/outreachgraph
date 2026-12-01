@@ -1210,7 +1210,9 @@ export async function previewWorkflow(
                     AND si.handle IS NOT NULL AND trim(si.handle) <> ''
                   ORDER BY si.confidence DESC LIMIT 1),
                 (SELECT pe.address FROM person_emails pe
-                  WHERE pe.person_id = p.id AND pe.workspace_id = ? ORDER BY pe.created_at LIMIT 1)
+                  WHERE pe.person_id = p.id AND pe.workspace_id = ?
+                    AND NOT (pe.source = 'pattern' AND pe.verified = 0)
+                  ORDER BY pe.created_at LIMIT 1)
               ) AS address,
               co.contact_email AS company_inbox,
               (SELECT COUNT(*) FROM recommendations r

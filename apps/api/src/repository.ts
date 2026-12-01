@@ -569,7 +569,9 @@ export async function resolveContactAddress(
   // consent recorded on the import. Personal, not shared.
   const imported = await queryOne<{ address: string }>(
     db,
-    `SELECT address FROM person_emails WHERE person_id = ? ORDER BY created_at LIMIT 1`,
+    `SELECT pe.address FROM person_emails pe
+      WHERE pe.person_id = ? AND NOT (pe.source = 'pattern' AND pe.verified = 0)
+      ORDER BY pe.created_at LIMIT 1`,
     [personId],
   );
   if (imported?.address) return { address: imported.address.trim().toLowerCase(), shared: false };

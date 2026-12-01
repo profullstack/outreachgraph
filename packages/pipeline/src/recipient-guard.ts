@@ -98,6 +98,7 @@ export const CONTACT_EMAIL_SQL = `COALESCE(
   (SELECT pe.address FROM person_emails pe
     WHERE pe.person_id = p.id AND pe.workspace_id = r.workspace_id
       AND pe.address IS NOT NULL AND trim(pe.address) <> ''
+      AND NOT (pe.source = 'pattern' AND pe.verified = 0)
       AND NOT ${nonBuyerDeskSql('pe.address')}
       AND NOT EXISTS (SELECT 1 FROM email_verifications ev
         WHERE lower(trim(ev.address)) = lower(trim(pe.address)) AND ev.status = 'invalid')
