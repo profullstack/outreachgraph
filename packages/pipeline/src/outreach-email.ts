@@ -111,6 +111,7 @@ export const PERSON_EMAIL_SQL = `COALESCE(
                 ORDER BY si.confidence DESC LIMIT 1),
               (SELECT pe.address FROM person_emails pe
                 WHERE pe.person_id = p.id AND pe.workspace_id = a.workspace_id
+                  AND NOT (pe.source = 'pattern' AND pe.verified = 0)
                   AND NOT ${nonBuyerDeskSql('pe.address')}
                   AND NOT EXISTS (SELECT 1 FROM email_verifications ev
                     WHERE ev.address = lower(trim(pe.address)) AND ev.status = 'invalid')
