@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { resolveIdentity } from '@outreachgraph/identity';
 import {
+  GitHubClient,
   GitHubNotFoundError,
   GitHubRateLimitError,
   type GitHubEvent,
@@ -345,5 +346,34 @@ describe('signal extraction', () => {
 
     const signals = extractSignals([older, event('CreateEvent', { ref_type: 'repository' })], []);
     expect(signals[0]?.sourceTimestamp).toBe(at);
+  });
+});
+
+describe('revoked token', () => {
+  test('a 401 drops the token and the read succeeds unauthenticated', async () => {
+    const seen: (string | null)[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get('authorization');
+      seen.push(auth);
+      if (auth) return new Response('{"message":"Bad credentials"}', { status: 401 });
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const client = new GitHubClient({ token: 'revoked', fetchImpl });
+    const first = await client.searchRepos('mcp server');
+    const second = await client.searchRepos('ai agent');
+
+    expect(first.items).toEqual([]);
+    expect(second.items).toEqual([]);
+    expect(client.tokenRejected).toBe(true);
+    // One authed try, its unauthenticated retry, then never the token again.
+    expect(seen).toEqual(['Bearer revoked', null, null]);
+  });
+
+  test('a 401 without a token is still an error', async () => {
+    const fetchImpl = (async () =>
+      new Response('{"message":"Requires authentication"}', { status: 401 })) as unknown as typeof fetch;
+    const client = new GitHubClient({ fetchImpl });
+    await expect(client.searchRepos('x')).rejects.toThrow('GitHub 401');
   });
 });
