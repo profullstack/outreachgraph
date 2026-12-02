@@ -31,14 +31,15 @@ const WINDOW_DAYS = 14;
 const MAX_SUBREDDITS = 6;
 const MAX_KEYWORDS = 8;
 const JUDGE_LIMIT = 30;
-const JUDGE_BATCH = 10;
+// Five posts a call: c0mpute (9B) judges ten in ~19 s, five in ~10 s, run side by side.
+const JUDGE_BATCH = 5;
 const SHOW_LIMIT = 12;
 const SHOW_FLOOR = 50;
 // Each stage has a hard budget so the whole preview answers inside ~85s,
 // under the proxy's cutoff, whatever the model or the archives are doing.
 const PAGE_TIMEOUT_MS = 8_000;
-const SUGGEST_BUDGET_MS = 20_000;
-const SOURCE_BUDGET_MS = 25_000;
+const SUGGEST_BUDGET_MS = 25_000;
+const SOURCE_BUDGET_MS = 20_000;
 const JUDGE_BUDGET_MS = 30_000;
 
 export interface PreviewConversation {
