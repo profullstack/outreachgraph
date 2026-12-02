@@ -46,16 +46,21 @@ export function BuyerPreviewTool({ initialUrl = '' }: { initialUrl?: string }) {
     setBusy(true);
     setError(undefined);
     setPreview(undefined);
+    type Body = { preview?: Preview; id?: string; error?: { message?: string } };
     try {
-      const response = await fetch('/api/v1/public/buyers/preview', {
+      let response = await fetch('/api/v1/public/buyers/preview', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ url }),
       });
-      const body = (await response.json().catch(() => ({}))) as {
-        preview?: Preview;
-        error?: { message?: string };
-      };
+      let body = (await response.json().catch(() => ({}))) as Body;
+      // A slow answer is a job: poll it for up to five minutes.
+      const deadline = Date.now() + 5 * 60_000;
+      while (response.status === 202 && body.id && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 4_000));
+        response = await fetch(`/api/v1/public/buyers/preview/${encodeURIComponent(body.id)}`);
+        body = { id: body.id, ...((await response.json().catch(() => ({}))) as Body) };
+      }
       if (!response.ok || !body.preview) {
         setError(body.error?.message ?? 'Something went wrong. Try again in a minute.');
       } else {
@@ -89,7 +94,8 @@ export function BuyerPreviewTool({ initialUrl = '' }: { initialUrl?: string }) {
       </form>
       {busy ? (
         <p className="text-ink-muted mt-3 text-[13px]">
-          This reads your site, then two weeks of posts. Up to a minute the first time.
+          This reads your site, then two weeks of posts, and scores them on the c0mpute network. It
+          can take a few minutes the first time; keep this tab open.
         </p>
       ) : null}
       {error ? <p className="mt-3 text-sm text-red-700">{error}</p> : null}

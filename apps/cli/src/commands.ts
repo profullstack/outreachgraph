@@ -1025,9 +1025,20 @@ async function runBuyers({ client, args, flags }: CommandContext): Promise<strin
 
   if (verb === 'preview') {
     if (!target) throw new Error('og buyers preview <website>');
-    const { preview } = (await client.post('/public/buyers/preview', { url: target })) as {
-      preview: Record<string, unknown>;
-    };
+    type PreviewBody = { preview?: Record<string, unknown>; status?: string; id?: string };
+    let body = (await client.post('/public/buyers/preview?wait=60', {
+      url: target,
+    })) as PreviewBody;
+    // A slow preview is a job (c0mpute can take minutes under load): poll it.
+    const deadline = Date.now() + 5 * 60_000;
+    while (!body.preview && body.status === 'running' && body.id && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      body = (await client.get(
+        `/public/buyers/preview/${encodeURIComponent(body.id)}`,
+      )) as PreviewBody;
+    }
+    const preview = body.preview;
+    if (!preview) throw new Error('the preview did not finish in 5 minutes; try again');
     const found = rows(preview, 'conversations');
     const head = `read ${text(preview, 'read')} posts for ${text(preview.site as Record<string, unknown>, 'name')}`;
     if (found.length === 0) return `${head}; nobody asked in the last two weeks under these words.`;

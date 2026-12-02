@@ -29,7 +29,7 @@ const PREVIEW: BuyerPreview = {
   generatedAt: '2026-12-02T00:00:00.000Z',
 };
 
-async function routes(label: string, perAddress = 5) {
+async function routes(label: string, perAddress = 5, gate?: Promise<void>) {
   seeded = await seedDatabase(label);
   let runs = 0;
   const inner = publicBuyerRoutes({
@@ -37,6 +37,7 @@ async function routes(label: string, perAddress = 5) {
     origin: () => 'https://outreachgraph.com',
     preview: async () => {
       runs += 1;
+      if (gate) await gate;
       return PREVIEW;
     },
     perAddressLimiter: new FixedWindowLimiter(perAddress, 3_600_000),
@@ -60,6 +61,29 @@ async function routes(label: string, perAddress = 5) {
 }
 
 describe('public buyer routes', () => {
+  test('a slow preview is a job the client polls', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { router } = await routes('pb-async', 5, gate);
+    const started = await router.request('/preview?wait=0', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'slow.dev' }),
+    });
+    expect(started.status).toBe(202);
+    const { id } = (await started.json()) as { id: string };
+    expect(id).toBe('slow.dev');
+    expect((await router.request(`/preview/${id}`)).status).toBe(202);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const done = await router.request(`/preview/${id}`);
+    expect(done.status).toBe(200);
+    expect(((await done.json()) as { preview: unknown }).preview).toEqual(PREVIEW);
+    expect((await router.request('/preview/never.dev')).status).toBe(404);
+  });
+
   test('a preview is computed once per site, whatever the spelling', async () => {
     const { post, runs } = await routes('pb-cache');
     const first = await post('acme.dev');
