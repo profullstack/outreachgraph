@@ -66,9 +66,31 @@ export function KeysPanel() {
   const [msg, setMsg] = useState<string | null>(null);
   const [shownRecovery, setShownRecovery] = useState<string | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // A failed status read used to leave the page on "Loading..." for good.
+  // Now a lapsed session goes to sign-in and anything else says what broke.
   const load = useCallback(async () => {
-    const r = await fetch('/api/v1/keys', { credentials: 'same-origin', cache: 'no-store' });
-    if (r.ok) setStatus((await r.json()) as KeysStatus);
+    setLoadError(null);
+    let r: Response;
+    try {
+      r = await fetch('/api/v1/keys', { credentials: 'same-origin', cache: 'no-store' });
+    } catch {
+      setLoadError('Could not reach the server.');
+      return;
+    }
+    if (r.status === 401) {
+      window.location.href = '/login?next=/keys';
+      return;
+    }
+    if (!r.ok) {
+      const j = (await r.json().catch(() => ({}))) as { error?: { message?: string } };
+      setLoadError(
+        `${j.error?.message ?? 'The keys status could not be read'} (HTTP ${r.status}).`,
+      );
+      return;
+    }
+    setStatus((await r.json()) as KeysStatus);
   }, []);
 
   useEffect(() => {
@@ -157,6 +179,19 @@ export function KeysPanel() {
       setNewPass('');
     });
 
+  if (!status && loadError)
+    return (
+      <div className="text-sm">
+        <p className="text-red-700">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => void load()}
+          className="border-border mt-2 rounded-lg border px-3 py-1.5"
+        >
+          Retry
+        </button>
+      </div>
+    );
   if (!status) return <p className="text-ink-muted text-sm">Loading...</p>;
 
   const input = 'border-border w-full rounded-xl border bg-transparent px-3 py-2 text-sm';
