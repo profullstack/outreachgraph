@@ -339,7 +339,7 @@ export interface MonitorSuggestion {
 }
 
 const SUGGEST_SYSTEM = `You set up social listening for a product. Given the brand, return:
-- keywords: 6-12 short phrases (1-4 words) that a potential BUYER would write in a post when they need this kind of product: the category name, the problems it solves, and the 2-4 best-known competitors. Lowercase. No brand name of the product itself.
+- keywords: 6-12 terms, each matched verbatim in post text, so they must be words people actually type: mostly 1-2 words, never more than 3. Include the category name ("siem", "crm"), at least 3 well-known competitor or tool names ("splunk", "fail2ban", "hubspot"), and the shortest wording of the problems it solves ("brute force", "cold email"). Not descriptive phrases like "linux server security tool". Lowercase. No brand name of the product itself.
 - subreddits: 6-12 real, active, public subreddits where those buyers post (names only, no r/ prefix).
 Return only JSON: {"keywords": ["..."], "subreddits": ["..."]}.`;
 
