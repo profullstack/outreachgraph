@@ -61,6 +61,21 @@ export function isBudgetExhausted(error: unknown): boolean {
   return status === 429;
 }
 
+/**
+ * A provider that timed out, could not be reached (status 0) or is having an
+ * outage (5xx). Not this provider, not now: the house rule is c0mpute first
+ * and the next link when it fails or times out, and a 5-minute c0mpute wait
+ * that then throws helps nobody.
+ */
+export function isUnavailable(error: unknown): boolean {
+  const status = (error as { status?: number } | undefined)?.status;
+  if (status === 0 || (typeof status === 'number' && status >= 500)) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /\b(?:aborted|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|fetch failed)\b/i.test(
+    message,
+  );
+}
+
 export interface FallbackEntry {
   readonly name: string;
   readonly model: TextModel;
@@ -106,8 +121,8 @@ export class FallbackModel implements TextModel {
       } catch (error) {
         lastError = error;
 
-        // Out of budget and somewhere else to go: move on.
-        if (isBudgetExhausted(error) && !isLast) {
+        // Out of budget, timed out or down, and somewhere else to go: move on.
+        if ((isBudgetExhausted(error) || isUnavailable(error)) && !isLast) {
           this.#onFallback?.({
             provider: entry.name,
             ok: false,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { FallbackModel, isBudgetExhausted } from './fallback';
+import { FallbackModel, isBudgetExhausted, isUnavailable } from './fallback';
 import { GeminiModel, GeminiApiError, DEFAULT_GEMINI_MODEL } from './gemini';
 import { OpenAIModel, OpenAIApiError, DEFAULT_OPENAI_MODEL } from './openai';
 import { StubModel, type GenerateInput, type GenerateResult, type TextModel } from './model';
@@ -434,6 +434,40 @@ describe('GeminiModel', () => {
   test('the default model is an alias, not a pinned version', () => {
     // A pinned model is a scheduled outage: gemini-2.0-flash already 404s.
     expect(DEFAULT_GEMINI_MODEL).toContain('latest');
+  });
+});
+
+describe('a timed-out or failing provider falls through', () => {
+  class Failing implements TextModel {
+    constructor(private readonly error: Error & { status?: number }) {}
+    async generate(): Promise<GenerateResult> {
+      throw this.error;
+    }
+  }
+  const failure = (status: number, message: string) =>
+    Object.assign(new Error(message), { status });
+
+  test('timeouts, unreachable and 5xx are unavailable; refusals and 400s are not', () => {
+    expect(isUnavailable(failure(0, 'This operation was aborted'))).toBe(true);
+    expect(isUnavailable(failure(503, 'upstream down'))).toBe(true);
+    expect(isUnavailable(new Error('fetch failed'))).toBe(true);
+    expect(isUnavailable(failure(400, 'bad request'))).toBe(false);
+    expect(isUnavailable(new Error('content policy'))).toBe(false);
+  });
+
+  test('c0mpute timing out hands the call to the next provider', async () => {
+    const chain = new FallbackModel([
+      { name: 'c0mpute', model: new Failing(failure(0, 'This operation was aborted')) },
+      { name: 'gemini', model: new StubModel('from gemini') },
+    ]);
+    expect((await chain.generate({ system: 's', user: 'u' })).text).toBe('from gemini');
+  });
+
+  test('the last provider still surfaces its own error', async () => {
+    const chain = new FallbackModel([
+      { name: 'c0mpute', model: new Failing(failure(503, 'down')) },
+    ]);
+    await expect(chain.generate({ system: 's', user: 'u' })).rejects.toThrow('down');
   });
 });
 

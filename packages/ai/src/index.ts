@@ -89,6 +89,7 @@ export {
 export {
   FallbackModel,
   isBudgetExhausted,
+  isUnavailable,
   type FallbackAttempt,
   type FallbackEntry,
   type FallbackModelOptions,

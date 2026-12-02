@@ -386,6 +386,11 @@ export interface AppOptions {
    */
   readonly model?: TextModel;
   /**
+   * The same chain with a short c0mpute timeout, for calls someone waits on
+   * (the public buyer preview). Falls back to `model`.
+   */
+  readonly interactiveModel?: TextModel;
+  /**
    * Supplies GitHub enrichment and activity when adding a prospect. Tests
    * inject a fake; production leaves it unset and gets the real client.
    */
@@ -1551,7 +1556,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     '/public/buyers',
     publicBuyerRoutes({
       db: options.db,
-      model: options.model,
+      model: options.interactiveModel ?? options.model,
       origin: (request) => publicOrigin(request),
     }),
   );
