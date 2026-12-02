@@ -243,6 +243,9 @@ if (process.env.RUN_MIGRATIONS !== 'false') {
 // key for them is set.
 const DEFAULT_CHAIN_ORDER = ['c0mpute', 'gemini', 'openai', 'anthropic', 'workersai'] as const;
 
+/** How long c0mpute may take before the chain moves on (default 5 minutes for background jobs). */
+let c0mputeTimeoutMs: number | undefined;
+
 const builders: Record<string, () => FallbackEntry | undefined> = {
   c0mpute: () =>
     process.env.C0MPUTE === 'off'
@@ -254,6 +257,7 @@ const builders: Record<string, () => FallbackEntry | undefined> = {
             ...(process.env.C0MPUTE_MODEL ? { model: process.env.C0MPUTE_MODEL } : {}),
             ...(process.env.C0MPUTE_API_KEY ? { apiKey: process.env.C0MPUTE_API_KEY } : {}),
             p2pOnly: process.env.C0MPUTE_P2P_ONLY !== 'false',
+            ...(c0mputeTimeoutMs ? { timeoutMs: c0mputeTimeoutMs } : {}),
           }),
         },
   anthropic: () =>
@@ -324,11 +328,32 @@ const order = [
   ),
 ];
 
-const chain: FallbackEntry[] = [];
-for (const name of order) {
-  const entry = builders[name]?.();
-  if (entry && !chain.some((existing) => existing.name === entry.name)) chain.push(entry);
+function buildChain(): FallbackEntry[] {
+  const built: FallbackEntry[] = [];
+  for (const name of order) {
+    const entry = builders[name]?.();
+    if (entry && !built.some((existing) => existing.name === entry.name)) built.push(entry);
+  }
+  return built;
 }
+
+const chain = buildChain();
+
+// The same chain for someone waiting on a page (the public buyer preview):
+// c0mpute gets a short timeout so the fallback still helps them, as the house
+// rule asks. Background jobs keep the patient chain above.
+c0mputeTimeoutMs = Number(process.env.C0MPUTE_INTERACTIVE_TIMEOUT_MS ?? 12_000);
+const interactiveChain = buildChain();
+c0mputeTimeoutMs = undefined;
+const interactiveModel =
+  interactiveChain.length > 0
+    ? new FallbackModel(interactiveChain, {
+        onFallback: (attempt) =>
+          console.log(
+            `interactive model fallback: ${attempt.provider} unavailable — ${attempt.reason ?? ''}`,
+          ),
+      })
+    : undefined;
 
 const model =
   chain.length > 0
@@ -798,6 +823,7 @@ const api = createApp({
   ...(coinpay ? { coinpay } : {}),
   ...(apiUrl ? { apiUrl } : {}),
   ...(model ? { model } : {}),
+  ...(interactiveModel ? { interactiveModel } : {}),
   ...(mailer ? { mailer } : {}),
   encryptionKey,
   ...(webhookKey ? { webhookKey } : {}),
