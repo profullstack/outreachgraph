@@ -74,6 +74,9 @@ import {
   scanIdeas,
   workspacesDueForIdeaScan,
   monitorsDueForScan,
+  provisionLeadMonitors,
+  retuneLeadMonitors,
+  autoDraftLeadReplies,
   scanLeadMonitor,
   sendCommunityLeadDigest,
   workspacesWithLeadDigests,
@@ -1666,9 +1669,21 @@ async function tick(): Promise<void> {
   if (!leadScanRunning) {
     const due = await monitorsDueForScan(db);
     const digests = appUrl ? await workspacesWithLeadDigests(db) : [];
-    if (due.length || digests.length) {
+    if (due.length || digests.length || model) {
       leadScanRunning = true;
       void (async () => {
+        // Autopilot first: products with no monitor get one, and monitors whose
+        // keywords cannot match get fresh ones, so nothing waits on a person.
+        if (model) {
+          try {
+            const created = await provisionLeadMonitors({ db, model });
+            const tuned = await retuneLeadMonitors({ db, model });
+            if (created.length || tuned.length)
+              console.log(`leads: autopilot created ${created.length}, retuned ${tuned.length}`);
+          } catch (error) {
+            console.error('lead autopilot failed', error);
+          }
+        }
         for (const { workspaceId, monitorId } of due) {
           try {
             const r = await scanLeadMonitor(
@@ -1688,6 +1703,15 @@ async function tick(): Promise<void> {
             );
           } catch (error) {
             console.error(`lead scan failed for ${monitorId}`, error);
+          }
+        }
+        // Every fresh lead over its floor gets a reply drafted; a person posts it.
+        if (model) {
+          try {
+            const drafted = await autoDraftLeadReplies({ db, model });
+            if (drafted.length) console.log(`leads: autopilot drafted ${drafted.length} replies`);
+          } catch (error) {
+            console.error('lead auto-draft failed', error);
           }
         }
         for (const workspaceId of digests) {

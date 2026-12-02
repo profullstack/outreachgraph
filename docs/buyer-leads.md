@@ -157,3 +157,16 @@ Modelled on what ReplyHey sells (find, draft, send, measure), on the engine abov
   `GET /api/v1/buyer-leads/attribution` returns the 30-day summary and the snippet.
 - CLI: `og buyers preview <website>`, `og buyers attribution`.
   MCP: `preview_buyer_conversations`, `buyer_reply_attribution`.
+
+## Autopilot (0.35.0)
+
+Nothing in buyer leads waits on a person except posting the reply:
+
+- Every product with a URL (not a placeholder) gets a monitor on the server tick,
+  keywords, subreddits and pain phrases suggested by the model (c0mpute first).
+- A monitor whose keywords cannot match (4+ word phrases) or whose last scan read
+  nothing is retuned by the model, at most weekly (`lead_monitors.tuned_at`, migration 0095).
+- Every fresh lead over its floor (last 3 days) gets a reply drafted, link-tagged
+  and link-rule checked, so the digest and the board show replies ready to post.
+- The public preview time-boxes every stage (page 8s, suggest 20s, sources 25s,
+  judge 30s); a batch the model does not answer in time keeps its wording score.
