@@ -768,3 +768,11 @@ export {
   type ConversionOutcome,
   type LeadConversionCounts,
 } from './reply-attribution';
+export {
+  autoDraftLeadReplies,
+  needsRetune,
+  provisionLeadMonitors,
+  retuneLeadMonitors,
+  unmatchable,
+  type LeadAutopilotDeps,
+} from './buyer-leads-autopilot';

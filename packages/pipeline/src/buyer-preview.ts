@@ -34,7 +34,12 @@ const JUDGE_LIMIT = 30;
 const JUDGE_BATCH = 10;
 const SHOW_LIMIT = 12;
 const SHOW_FLOOR = 50;
-const SOURCE_BUDGET_MS = 40_000;
+// Each stage has a hard budget so the whole preview answers inside ~85s,
+// under the proxy's cutoff, whatever the model or the archives are doing.
+const PAGE_TIMEOUT_MS = 8_000;
+const SUGGEST_BUDGET_MS = 20_000;
+const SOURCE_BUDGET_MS = 25_000;
+const JUDGE_BUDGET_MS = 30_000;
 
 export interface PreviewConversation {
   readonly source: string;
@@ -155,10 +160,13 @@ function defaultSources(
 }
 
 function withinBudget<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
-    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms)),
-  ]);
+    new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
 }
 
 function whereOf(post: FeedPost): string {
@@ -192,7 +200,7 @@ export async function previewBuyerConversations(
     return base(input, init);
   }) as typeof fetch;
 
-  const page = await fetchPage(url, { fetchImpl: guarded, timeoutMs: 10_000 });
+  const page = await fetchPage(url, { fetchImpl: guarded, timeoutMs: PAGE_TIMEOUT_MS });
   const brand: LeadBrand =
     page.outcome === 'ok' && page.html
       ? brandFromHtml(page.html, page.finalUrl)
@@ -201,7 +209,10 @@ export async function previewBuyerConversations(
   let keywords: string[] = [];
   let subreddits: string[] = [];
   if (deps.model) {
-    const suggestion = await suggestMonitor(deps.model, brand).catch(() => undefined);
+    const suggestion = await withinBudget(
+      suggestMonitor(deps.model, brand).catch(() => undefined),
+      SUGGEST_BUDGET_MS,
+    );
     keywords = cleanKeywords(suggestion?.keywords ?? []);
     subreddits = cleanSubreddits(suggestion?.subreddits ?? []);
   }
@@ -259,18 +270,22 @@ export async function previewBuyerConversations(
     for (let i = 0; i < ranked.length; i += JUDGE_BATCH)
       batches.push(ranked.slice(i, i + JUDGE_BATCH));
     const verdicts = await Promise.all(
-      batches.map((batch, b) =>
-        judgeLeads(
-          deps.model!,
-          brand,
-          batch.map((row, j) => ({
-            id: String(b * JUDGE_BATCH + j),
-            source: row.post.network,
-            title: row.post.title,
-            text: row.post.text,
-          })),
-        ).catch(() => []),
-      ),
+      batches.map(async (batch, b) => {
+        const result = await withinBudget(
+          judgeLeads(
+            deps.model!,
+            brand,
+            batch.map((row, j) => ({
+              id: String(b * JUDGE_BATCH + j),
+              source: row.post.network,
+              title: row.post.title,
+              text: row.post.text,
+            })),
+          ).catch(() => []),
+          JUDGE_BUDGET_MS,
+        );
+        return result ?? [];
+      }),
     );
     for (const verdict of verdicts.flat()) {
       const index = Number(verdict.id);
@@ -286,7 +301,8 @@ export async function previewBuyerConversations(
   const conversations: PreviewConversation[] = ranked
     .map((row, index) => {
       const score = scores.get(index);
-      const fit = judged ? (score?.fit ?? 0) : row.pattern;
+      // A batch the model did not answer in time keeps its wording score.
+      const fit = score?.fit ?? row.pattern;
       const text = row.post.text.replace(/\s+/g, ' ').trim();
       return {
         source: row.post.network,
