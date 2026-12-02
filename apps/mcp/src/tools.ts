@@ -719,7 +719,19 @@ export const TOOLS: readonly ToolDefinition[] = [
       'and needs no monitor; cached a day per site. Use create_buyer_lead_monitor to keep watching.',
     readOnly: true,
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
-    run: (client, args) => client.post('/public/buyers/preview', { url: require(args, 'url') }),
+    run: async (client, args) => {
+      type Body = { preview?: unknown; status?: string; id?: string };
+      let body = (await client.post('/public/buyers/preview?wait=60', {
+        url: require(args, 'url'),
+      })) as Body;
+      // A slow preview is a job (c0mpute can take minutes under load): poll it.
+      const deadline = Date.now() + 4 * 60_000;
+      while (!body.preview && body.status === 'running' && body.id && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        body = (await client.get(`/public/buyers/preview/${encodeURIComponent(body.id)}`)) as Body;
+      }
+      return body;
+    },
   },
   {
     name: 'buyer_reply_attribution',

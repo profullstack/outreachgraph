@@ -13,7 +13,7 @@
  *                   an error on someone else's site.
  */
 
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { TextModel } from '@outreachgraph/ai';
 import type { Client } from '@outreachgraph/db';
 import {
@@ -56,7 +56,44 @@ export function publicBuyerRoutes(deps: PublicBuyerDeps): Hono<AppEnv> {
   const overall = deps.globalLimiter ?? new FixedWindowLimiter(60, HOUR_MS);
   const pixelLimiter = new FixedWindowLimiter(240, 60_000);
   const cache = new Map<string, { at: number; preview: BuyerPreview }>();
-  const inflight = new Map<string, Promise<BuyerPreview>>();
+  const inflight = new Map<string, Promise<void>>();
+
+  const failures = new Map<string, { at: number; error: unknown }>();
+
+  /** Starts a preview in the background; the result lands in the cache. */
+  const start = (key: string, url: string): void => {
+    failures.delete(key);
+    const job = run(url)
+      .then((preview) => {
+        cache.set(key, { at: Date.now(), preview });
+        if (cache.size > 2_000) {
+          const oldest = [...cache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 500);
+          for (const [k] of oldest) cache.delete(k);
+        }
+      })
+      .catch((error: unknown) => {
+        failures.set(key, { at: Date.now(), error });
+        if (!(error instanceof PreviewInputError))
+          console.log(`buyer preview ${key}: ${String(error)}`);
+      })
+      .finally(() => {
+        inflight.delete(key);
+      });
+    inflight.set(key, job);
+  };
+
+  /** The finished preview for a key, its error, or a 404. */
+  const answer = (c: Context<AppEnv>, key: string) => {
+    const cached = cache.get(key);
+    if (cached) return c.json({ status: 'done', preview: cached.preview, cached: false });
+    const failed = failures.get(key);
+    if (failed) {
+      if (failed.error instanceof PreviewInputError)
+        throw ApiError.badRequest(failed.error.message);
+      throw new ApiError(502, 'preview_failed', 'the preview could not finish; try again');
+    }
+    throw ApiError.notFound('preview');
+  };
 
   const run =
     deps.preview ??
@@ -82,7 +119,7 @@ export function publicBuyerRoutes(deps: PublicBuyerDeps): Hono<AppEnv> {
 
     const cached = cache.get(key);
     if (cached && Date.now() - cached.at < PREVIEW_CACHE_MS) {
-      return c.json({ preview: cached.preview, cached: true });
+      return c.json({ status: 'done', preview: cached.preview, cached: true });
     }
 
     const pending = inflight.get(key);
@@ -99,26 +136,27 @@ export function publicBuyerRoutes(deps: PublicBuyerDeps): Hono<AppEnv> {
       }
     }
 
-    const job =
-      pending ??
-      run(url).finally(() => {
-        inflight.delete(key);
-      });
-    if (!pending) inflight.set(key, job);
+    if (!pending) start(key, url);
 
-    let preview: BuyerPreview;
-    try {
-      preview = await job;
-    } catch (error) {
-      if (error instanceof PreviewInputError) throw ApiError.badRequest(error.message);
-      throw error;
-    }
-    cache.set(key, { at: Date.now(), preview });
-    if (cache.size > 2_000) {
-      const oldest = [...cache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 500);
-      for (const [k] of oldest) cache.delete(k);
-    }
-    return c.json({ preview, cached: false });
+    // Wait a little: a fast answer comes back in this response. A slow one
+    // (c0mpute under load can take minutes) is a 202 the client polls.
+    const waitMs = Math.min(Math.max(Number(c.req.query('wait') ?? 20) || 0, 0), 60) * 1000;
+    const done = await Promise.race([
+      inflight.get(key)?.then(
+        () => true,
+        () => true,
+      ) ?? Promise.resolve(true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), waitMs)),
+    ]);
+    if (!done) return c.json({ status: 'running', id: key }, 202);
+    return answer(c, key);
+  });
+
+  /** Poll a preview started by POST /preview. */
+  router.get('/preview/:id', (c) => {
+    const key = c.req.param('id').toLowerCase().slice(0, 253);
+    if (inflight.has(key)) return c.json({ status: 'running', id: key }, 202);
+    return answer(c, key);
   });
 
   router.get('/recent', async (c) => {

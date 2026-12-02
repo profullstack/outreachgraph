@@ -35,12 +35,12 @@ const JUDGE_LIMIT = 30;
 const JUDGE_BATCH = 5;
 const SHOW_LIMIT = 12;
 const SHOW_FLOOR = 50;
-// Each stage has a hard budget so the whole preview answers inside ~85s,
-// under the proxy's cutoff, whatever the model or the archives are doing.
+// Each stage has a hard budget so a preview always finishes (~4 min worst case;
+// c0mpute under load took 71 s for one suggestion). It runs as a polled job.
 const PAGE_TIMEOUT_MS = 8_000;
-const SUGGEST_BUDGET_MS = 25_000;
-const SOURCE_BUDGET_MS = 20_000;
-const JUDGE_BUDGET_MS = 30_000;
+const SUGGEST_BUDGET_MS = 90_000;
+const SOURCE_BUDGET_MS = 25_000;
+const JUDGE_BUDGET_MS = 120_000;
 
 export interface PreviewConversation {
   readonly source: string;
