@@ -206,7 +206,13 @@ export async function previewBuyerConversations(
     subreddits = cleanSubreddits(suggestion?.subreddits ?? []);
   }
   if (keywords.length === 0) keywords = cleanKeywords([brand.name]);
-  keywords = keywords.slice(0, MAX_KEYWORDS);
+  // Terms match verbatim, so short ones find posts and long ones rarely do.
+  const words = (term: string) => term.split(/\s+/).length;
+  keywords = keywords
+    .filter((term) => words(term) <= 3)
+    .sort((a, b) => words(a) - words(b))
+    .slice(0, MAX_KEYWORDS);
+  if (keywords.length === 0) keywords = cleanKeywords([brand.name]);
   subreddits = subreddits.slice(0, MAX_SUBREDDITS);
 
   const since = new Date(at.getTime() - WINDOW_DAYS * 86_400_000);
