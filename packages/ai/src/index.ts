@@ -110,6 +110,9 @@ export { judgeSignals, parseSignalJudgements, type SignalJudgement } from './jud
 export {
   draftLeadReply,
   fitReply,
+  linkPolicyFor,
+  stripLinks,
+  type LinkPolicy,
   graphemeLength,
   replyLimitFor,
   intentFromJudgement,

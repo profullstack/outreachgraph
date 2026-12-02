@@ -741,3 +741,30 @@ export {
   resealRow as resealCredentialRow,
   type MigrationReport,
 } from './workspace-keys';
+export {
+  brandFromHtml,
+  normalizeSiteUrl,
+  previewBuyerConversations,
+  recentPublicConversations,
+  PreviewInputError,
+  type BuyerPreview,
+  type BuyerPreviewDeps,
+  type PreviewConversation,
+  type RecentConversation,
+} from './buyer-preview';
+export {
+  attributionSummary,
+  conversionsForLeads,
+  leadRef,
+  parseLeadRef,
+  pixelScript,
+  recordLeadConversion,
+  tagReplyLinks,
+  visitorKey,
+  CONVERSION_EVENTS,
+  type AttributionSummary,
+  type ConversionEvent,
+  type ConversionInput,
+  type ConversionOutcome,
+  type LeadConversionCounts,
+} from './reply-attribution';

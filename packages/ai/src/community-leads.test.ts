@@ -6,9 +6,41 @@ import {
   graphemeLength,
   replyLimitFor,
   intentFromJudgement,
+  linkPolicyFor,
   parseLeadJudgements,
   parseMonitorSuggestion,
+  stripLinks,
 } from './community-leads';
+
+describe('community link rules', () => {
+  test('strict subreddits take no links; everything else may', () => {
+    expect(linkPolicyFor('reddit', 'r/startups')).toBe('none');
+    expect(linkPolicyFor('reddit', 'r/SysAdmin')).toBe('none');
+    expect(linkPolicyFor('reddit', 'r/SaaS')).toBe('allowed');
+    expect(linkPolicyFor('reddit')).toBe('allowed');
+    expect(linkPolicyFor('hackernews', 'HN comment')).toBe('allowed');
+    expect(linkPolicyFor('bluesky')).toBe('allowed');
+  });
+
+  test('stripLinks leaves readable prose', () => {
+    expect(stripLinks('I built Acme (https://acme.example) for this.')).toBe(
+      'I built Acme for this.',
+    );
+    expect(stripLinks('Have a look: https://acme.example')).toBe('Have a look.');
+  });
+
+  test('a no-links draft never carries one, even when the model adds it', async () => {
+    const model = new StubModel('Rotate logs nightly. I work on Acme: https://acme.example');
+    const draft = await draftLeadReply(
+      model,
+      { name: 'Acme', url: 'https://acme.example', demoUrl: 'https://youtu.be/x' },
+      { source: 'reddit', container: 'r/sysadmin', text: 'logs?' },
+    );
+    expect(model.calls[0]?.system).toContain('No links at all');
+    expect(model.calls[0]?.user).not.toContain('youtu.be');
+    expect(draft).toBe('Rotate logs nightly. I work on Acme.');
+  });
+});
 
 describe('lead judgements', () => {
   test('kind and fit become a score; the model never picks the number', () => {

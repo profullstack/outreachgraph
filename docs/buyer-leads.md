@@ -128,3 +128,32 @@ solution) and the brand's own name are refused.
 Tables: `lead_monitors`, `community_leads` (migration 0059; 0060 and 0061 re-queued
 rows scored by the earlier rules).
 `lead_monitors.pain_phrases_json` and `community_leads.pain_phrase` from migration 0080.
+
+## Public preview, link rules and reply attribution (0.34.0)
+
+Modelled on what ReplyHey sells (find, draft, send, measure), on the engine above.
+
+- **Public preview:** `/find-buyers` (keyless, linked from the landing page hero).
+  `POST /api/v1/public/buyers/preview {"url": "acme.dev"}` reads the site's title
+  and description, asks the model for keywords and subreddits, reads the last 14
+  days of the Reddit archive (one page per subreddit, at most 6), Hacker News and
+  Bluesky, judges at most 30 matches and returns up to 12 at fit 50+. Stores
+  nothing; never runs the paid web search. 5 previews per address per hour, 60
+  overall, cached a day per host. Every fetch hop must resolve to a public address.
+- **Landing page strip:** `GET /api/v1/public/buyers/recent` returns the
+  strongest judged posts (intent 75+, last 21 days): where, title, link, fit.
+  Never the product, workspace or author.
+- **Community link rules:** `linkPolicyFor(source, container)` in
+  `packages/ai`. Subreddits whose rules ban self-promotion (r/startups,
+  r/entrepreneur, r/sysadmin, r/smallbusiness, ...) get drafts with no link at
+  all; any URL the model adds anyway is stripped. Each lead carries `linkPolicy`.
+- **Reply attribution:** every product link in a drafted reply gets
+  `og_ref=og.<lead id>` (plus UTM where the network has room; Bluesky gets the
+  ref only and is refitted under 300). The pixel
+  `<script async src="https://outreachgraph.com/api/v1/public/buyers/px.js">`
+  keeps the ref in localStorage and reports `visit`; `og('signup')` and
+  `og('purchase', 49)` report the rest. One count per visitor per event per
+  lead (`lead_conversions`, migration 0094). Leads carry `conversions`;
+  `GET /api/v1/buyer-leads/attribution` returns the 30-day summary and the snippet.
+- CLI: `og buyers preview <website>`, `og buyers attribution`.
+  MCP: `preview_buyer_conversations`, `buyer_reply_attribution`.

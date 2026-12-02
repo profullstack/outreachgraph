@@ -1,0 +1,189 @@
+/**
+ * `/api/v1/public/buyers/*`: keyless, for the landing page and the pixel.
+ *
+ *   POST /preview   a website in, the public conversations its buyers are
+ *                   having out. Model calls and archive reads, so it is
+ *                   throttled per address and overall, and an answer is kept
+ *                   for a day per site so a refresh costs nothing.
+ *   GET  /recent    the strongest posts monitors found lately: where, title,
+ *                   link and fit. Never the product, workspace or author.
+ *   GET  /px.js     the attribution pixel a product puts on its own site.
+ *   POST /px        one pixel event (visit, signup, purchase) against the
+ *                   lead its ref names. Always 204, so the pixel never shows
+ *                   an error on someone else's site.
+ */
+
+import { Hono } from 'hono';
+import type { TextModel } from '@outreachgraph/ai';
+import type { Client } from '@outreachgraph/db';
+import {
+  normalizeSiteUrl,
+  pixelScript,
+  previewBuyerConversations,
+  recentPublicConversations,
+  recordLeadConversion,
+  PreviewInputError,
+  type BuyerPreview,
+  type BuyerPreviewDeps,
+} from '@outreachgraph/pipeline';
+import { ApiError, type AppEnv } from './context';
+import { clientKey, FixedWindowLimiter } from './public-directory';
+
+const HOUR_MS = 3_600_000;
+const PREVIEW_CACHE_MS = 24 * HOUR_MS;
+
+export interface PublicBuyerDeps {
+  readonly db: Client;
+  readonly model?: TextModel | undefined;
+  /** Where the pixel posts back to: the public origin of this API. */
+  readonly origin: (request: Request) => string;
+  /** Test seams. */
+  readonly preview?: ((url: string) => Promise<BuyerPreview>) | undefined;
+  readonly previewDeps?: Partial<BuyerPreviewDeps> | undefined;
+  readonly perAddressLimiter?: FixedWindowLimiter | undefined;
+  readonly globalLimiter?: FixedWindowLimiter | undefined;
+}
+
+function hostKey(url: string): string {
+  return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+}
+
+export function publicBuyerRoutes(deps: PublicBuyerDeps): Hono<AppEnv> {
+  const router = new Hono<AppEnv>();
+  const perAddress = deps.perAddressLimiter ?? new FixedWindowLimiter(5, HOUR_MS);
+  // Every preview is a handful of model calls; this is the ceiling on what
+  // strangers can spend in an hour, whatever addresses they come from.
+  const overall = deps.globalLimiter ?? new FixedWindowLimiter(60, HOUR_MS);
+  const pixelLimiter = new FixedWindowLimiter(240, 60_000);
+  const cache = new Map<string, { at: number; preview: BuyerPreview }>();
+  const inflight = new Map<string, Promise<BuyerPreview>>();
+
+  const run =
+    deps.preview ??
+    ((url: string) =>
+      previewBuyerConversations({ model: deps.model, ...(deps.previewDeps ?? {}) }, url));
+
+  router.post('/preview', async (c) => {
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      throw ApiError.badRequest('send JSON: {"url": "example.com"}');
+    }
+    const input =
+      typeof (raw as { url?: unknown })?.url === 'string' ? (raw as { url: string }).url : '';
+    let url: string;
+    try {
+      url = normalizeSiteUrl(input.slice(0, 300));
+    } catch (error) {
+      throw ApiError.badRequest((error as Error).message);
+    }
+    const key = hostKey(url);
+
+    const cached = cache.get(key);
+    if (cached && Date.now() - cached.at < PREVIEW_CACHE_MS) {
+      return c.json({ preview: cached.preview, cached: true });
+    }
+
+    const pending = inflight.get(key);
+    if (!pending) {
+      for (const limiter of [perAddress.take(clientKey(c.req.raw)), overall.take('all')]) {
+        if (!limiter.allowed) {
+          throw new ApiError(
+            429,
+            'rate_limited',
+            'too many previews right now; try again later, or sign up to run it on a schedule',
+            { retryAfterSeconds: limiter.retryAfterSeconds },
+          );
+        }
+      }
+    }
+
+    const job =
+      pending ??
+      run(url).finally(() => {
+        inflight.delete(key);
+      });
+    if (!pending) inflight.set(key, job);
+
+    let preview: BuyerPreview;
+    try {
+      preview = await job;
+    } catch (error) {
+      if (error instanceof PreviewInputError) throw ApiError.badRequest(error.message);
+      throw error;
+    }
+    cache.set(key, { at: Date.now(), preview });
+    if (cache.size > 2_000) {
+      const oldest = [...cache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 500);
+      for (const [k] of oldest) cache.delete(k);
+    }
+    return c.json({ preview, cached: false });
+  });
+
+  router.get('/recent', async (c) => {
+    const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 6) || 6, 1), 12);
+    c.header('cache-control', 'public, max-age=600');
+    return c.json({ conversations: await recentPublicConversations(deps.db, { limit }) });
+  });
+
+  router.get('/px.js', (c) => {
+    c.header('content-type', 'application/javascript; charset=utf-8');
+    c.header('cache-control', 'public, max-age=3600');
+    c.header('access-control-allow-origin', '*');
+    return c.body(pixelScript(deps.origin(c.req.raw)));
+  });
+
+  router.options('/px', (c) => {
+    c.header('access-control-allow-origin', '*');
+    c.header('access-control-allow-methods', 'POST, GET, OPTIONS');
+    c.header('access-control-allow-headers', 'content-type');
+    return c.body(null, 204);
+  });
+
+  const pixel = async (
+    request: Request,
+    fields: { ref?: unknown; event?: unknown; visitor?: unknown; value?: unknown },
+  ): Promise<void> => {
+    if (!pixelLimiter.take(clientKey(request)).allowed) return;
+    if (typeof fields.ref !== 'string' || typeof fields.event !== 'string') return;
+    const value = Number(fields.value);
+    await recordLeadConversion(deps.db, {
+      ref: fields.ref.slice(0, 80),
+      event: fields.event.slice(0, 20),
+      visitor: typeof fields.visitor === 'string' ? fields.visitor.slice(0, 120) : '',
+      ...(fields.value !== undefined && Number.isFinite(value) ? { value } : {}),
+    }).catch((error: Error) => {
+      console.log(`pixel: ${error.message}`);
+    });
+  };
+
+  // sendBeacon posts text/plain so no preflight is needed; read it as text.
+  router.post('/px', async (c) => {
+    let fields: Record<string, unknown> = {};
+    try {
+      const text = await c.req.text();
+      fields = text ? (JSON.parse(text.slice(0, 2_000)) as Record<string, unknown>) : {};
+    } catch {
+      fields = {};
+    }
+    await pixel(c.req.raw, fields);
+    c.header('access-control-allow-origin', '*');
+    return c.body(null, 204);
+  });
+
+  // For sites that cannot run a script: an <img> with the same fields.
+  router.get('/px', async (c) => {
+    await pixel(c.req.raw, {
+      ref: c.req.query('ref'),
+      event: c.req.query('event') ?? 'visit',
+      visitor: c.req.query('visitor'),
+      value: c.req.query('value'),
+    });
+    c.header('access-control-allow-origin', '*');
+    c.header('cache-control', 'no-store');
+    return c.body(null, 204);
+  });
+
+  return router;
+}

@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
  * /calendar/<handle> and /schedule/<handle> are per-user booking links. The
  * bot.seo blog at /blog has its own sitemap, named in robots.txt.
  */
-const PUBLIC_PATHS = ['/', '/tools/content-checker', '/join', '/login'];
+const PUBLIC_PATHS = ['/', '/find-buyers', '/tools/content-checker', '/join', '/login'];
 
 export default function sitemap(): MetadataRoute.Sitemap {
   return PUBLIC_PATHS.map((path) => ({

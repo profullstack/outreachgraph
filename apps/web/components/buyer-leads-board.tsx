@@ -44,6 +44,9 @@ const list = (value: string) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+const dollars = (cents: number): string => `$${(cents / 100).toFixed(2)}`;
+
 function intentBadge(intent: number): { label: string; className: string } {
   if (intent >= 80)
     return { label: `High buyer intent ${intent}`, className: 'bg-green-100 text-green-800' };
@@ -486,6 +489,22 @@ export function BuyerLeadsBoard({
                   )}
                   {lead.matchedTerm ? ` · matched “${lead.matchedTerm}”` : ''}
                 </div>
+                {lead.linkPolicy === 'none' ? (
+                  <p className="mt-1 text-xs text-amber-700">
+                    No links here: {lead.container} bans self-promotional links, so drafts name the
+                    product without one.
+                  </p>
+                ) : null}
+                {lead.conversions ? (
+                  <p className="text-ink mt-1 text-xs font-medium">
+                    This reply brought {plural(lead.conversions.visits, 'visit')} ·{' '}
+                    {plural(lead.conversions.signups, 'signup')} ·{' '}
+                    {plural(lead.conversions.purchases, 'purchase')}
+                    {lead.conversions.revenueCents > 0
+                      ? ` (${dollars(lead.conversions.revenueCents)})`
+                      : ''}
+                  </p>
+                ) : null}
 
                 {draftText !== undefined ? (
                   <textarea
