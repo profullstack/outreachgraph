@@ -1,10 +1,13 @@
 import { redirect } from 'next/navigation';
 import { BuyerLeadsBoard } from '../../../components/buyer-leads-board';
+import { ReplyAttributionPanel } from '../../../components/reply-attribution-panel';
 import {
   ApiUnavailableError,
   NotAuthenticatedError,
+  fetchBuyerAttribution,
   fetchBuyerLeads,
   fetchProducts,
+  type BuyerAttributionView,
   type BuyerLeadsView,
 } from '../../../lib/api';
 import type { ProductSummaryView } from '../../../lib/types';
@@ -32,10 +35,12 @@ export default async function BuyerLeadsPage({
     : undefined;
   let view: BuyerLeadsView | undefined;
   let products: ProductSummaryView[] = [];
+  let attribution: BuyerAttributionView | undefined;
   try {
-    [view, products] = await Promise.all([
+    [view, products, attribution] = await Promise.all([
       fetchBuyerLeads(status ? `?status=${status}` : ''),
       fetchProducts().catch(() => []),
+      fetchBuyerAttribution().catch(() => undefined),
     ]);
   } catch (error) {
     if (error instanceof NotAuthenticatedError) redirect('/login');
@@ -56,6 +61,8 @@ export default async function BuyerLeadsPage({
           .
         </p>
       </header>
+
+      {attribution ? <ReplyAttributionPanel view={attribution} /> : null}
 
       {view ? (
         <BuyerLeadsBoard

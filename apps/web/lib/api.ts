@@ -571,6 +571,52 @@ export interface BuyerLeadView {
   readonly judged: boolean;
   readonly status: 'new' | 'replied' | 'dismissed';
   readonly replyDraft?: string;
+  /** 'none' where the community bans self-promotional links. */
+  readonly linkPolicy?: 'allowed' | 'none';
+  /** What the reply's tagged links brought back, once the pixel reports anything. */
+  readonly conversions?: {
+    readonly visits: number;
+    readonly signups: number;
+    readonly purchases: number;
+    readonly revenueCents: number;
+  };
+}
+
+export interface BuyerAttributionView {
+  readonly summary: {
+    readonly replies: number;
+    readonly visits: number;
+    readonly signups: number;
+    readonly purchases: number;
+    readonly revenueCents: number;
+    readonly since: string;
+  };
+  readonly pixel: { readonly script: string; readonly signup: string; readonly purchase: string };
+}
+
+export async function fetchBuyerAttribution(): Promise<BuyerAttributionView> {
+  return request<BuyerAttributionView>('/buyer-leads/attribution');
+}
+
+export interface PublicConversationView {
+  readonly source: string;
+  readonly where: string;
+  readonly title: string;
+  readonly url: string;
+  readonly fit: number;
+  readonly postedAt: string;
+}
+
+/** The strongest public posts monitors found lately, for the landing page. Never throws. */
+export async function fetchRecentPublicConversations(): Promise<PublicConversationView[]> {
+  try {
+    const body = await publicRead<{ conversations: PublicConversationView[] }>(
+      '/buyers/recent?limit=6',
+    );
+    return body?.conversations ?? [];
+  } catch {
+    return [];
+  }
 }
 
 export interface BuyerLeadsView {

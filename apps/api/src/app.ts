@@ -329,6 +329,7 @@ import { workflowRoutes } from './workflows';
 import { personSiteAuditRoutes, siteAuditForPerson, siteAuditRoutes } from './site-audits';
 import { ideaRoutes } from './ideas';
 import { leadRoutes } from './buyer-leads';
+import { publicBuyerRoutes } from './public-buyers';
 import {
   CampaignNotFoundError,
   computeCampaignHubs,
@@ -1544,6 +1545,17 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     return c.json(page);
   });
 
+  // Keyless buyer preview, the landing page's recent conversations, and the
+  // attribution pixel. See `public-buyers.ts` for the throttles and caching.
+  api.route(
+    '/public/buyers',
+    publicBuyerRoutes({
+      db: options.db,
+      model: options.model,
+      origin: (request) => publicOrigin(request),
+    }),
+  );
+
   // The public booking page (PRD §39): /calendar/<handle> reads these. Keyless
   // and throttled per address; a booking needs only a name, an email and a
   // slot the page still offers. See `crm.ts` for what a guest can see.
@@ -1935,6 +1947,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     '/buyer-leads',
     leadRoutes({
       model: options.model,
+      origin: (request) => publicOrigin(request),
       leadSources: options.leadSources,
       searcher: options.leadSearcher ?? options.jobSearcher,
     }),

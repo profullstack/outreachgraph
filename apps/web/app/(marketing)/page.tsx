@@ -4,6 +4,7 @@ import { cookies } from 'next/headers';
 import { Footer } from '@profullstack/footer/react';
 import Script from 'next/script';
 import { BrandLockup, BrandWordmark } from '../../components/brand';
+import { fetchRecentPublicConversations, type PublicConversationView } from '../../lib/api';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,11 +31,14 @@ export const metadata = {
 export default async function LandingPage() {
   const jar = await cookies();
   if (jar.get('og_session')) redirect('/inbox');
+  const asking = await fetchRecentPublicConversations();
 
   return (
     <div>
       <SiteNav />
       <Hero />
+      <BuyersAskingSection conversations={asking} />
+      <BuyerCrewSection />
       <EvidenceSection />
       <CapabilitiesSection />
       <ContentSection />
@@ -110,10 +114,10 @@ function Hero() {
               Find my first prospects
             </Link>
             <Link
-              href="/login"
+              href="/find-buyers"
               className="border-border flex items-center justify-center rounded-xl border px-6 py-3.5 text-sm font-medium"
             >
-              Sign in
+              See who is asking for what you sell
             </Link>
           </div>
 
@@ -179,6 +183,90 @@ function ApprovalCardSample() {
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * Real posts monitors found lately, scored for fit. Where, title, link and
+ * score only: never which product it was found for or who wrote it. Hidden
+ * when there is nothing recent enough to show.
+ */
+function BuyersAskingSection({ conversations }: { conversations: PublicConversationView[] }) {
+  if (conversations.length === 0) return null;
+  return (
+    <Band className="bg-surface-raised border-border border-t py-16 sm:py-20">
+      <h2 className="text-[28px] leading-tight font-semibold tracking-[-0.025em] text-balance sm:text-[34px]">
+        Someone is asking for your product right now.
+      </h2>
+      <p className="text-ink-muted mt-4 max-w-[42em] text-[17px] leading-relaxed">
+        Posts our monitors found in the last three weeks, each scored against the product it was
+        found for. The only question is who answers first.
+      </p>
+      <ul className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {conversations.map((c) => (
+          <li key={c.url} className="border-border bg-surface rounded-2xl border p-5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-ink-muted font-mono">{c.where}</span>
+              <span className="text-good font-mono">fit {c.fit}</span>
+            </div>
+            <a
+              href={c.url}
+              target="_blank"
+              rel="noopener nofollow"
+              className="mt-2 block text-[15px] leading-snug font-semibold hover:underline"
+            >
+              {c.title}
+            </a>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-6">
+        <Link href="/find-buyers" className="text-accent text-sm font-medium underline">
+          Paste your site and see yours, free →
+        </Link>
+      </p>
+    </Band>
+  );
+}
+
+/**
+ * Buyer leads as four stages that hand work to each other. Every line is
+ * something that runs today; posting to a community stays with a person.
+ */
+function BuyerCrewSection() {
+  const stages = [
+    [
+      'Find',
+      'Reads Reddit, Hacker News, Bluesky and the web every few hours for the words your buyers use, then scores each post for buying intent against your product. Vendors, job posts and self-promotion score near zero.',
+    ],
+    [
+      'Draft',
+      'Answers the question before it names you, discloses that you work on it, and follows each community’s link rules: strict subreddits get a reply with no link at all.',
+    ],
+    [
+      'Send',
+      'You post replies from your own account; cold email goes out from your own mailboxes with approval or on autopilot, paced and capped, pausing itself on bounces.',
+    ],
+    [
+      'Measure',
+      'Every product link in a reply carries its own tag. A one-line pixel on your site traces it to the visit, the signup and the sale, and your analytics see the UTM tags too.',
+    ],
+  ];
+  return (
+    <Band className="py-16 sm:py-20">
+      <h2 className="text-[28px] leading-tight font-semibold tracking-[-0.025em] text-balance sm:text-[34px]">
+        From the post to the sale, without someone checking Reddit.
+      </h2>
+      <ol className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {stages.map(([title, detail], index) => (
+          <li key={title} className="border-border bg-surface-raised rounded-2xl border p-5">
+            <div className="text-ink-muted font-mono text-xs">0{index + 1}</div>
+            <div className="mt-1 text-[15px] font-semibold">{title}</div>
+            <p className="text-ink-muted mt-1.5 text-[13.5px] leading-relaxed">{detail}</p>
+          </li>
+        ))}
+      </ol>
+    </Band>
   );
 }
 

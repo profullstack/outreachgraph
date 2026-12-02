@@ -15,6 +15,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { TextModel } from '@outreachgraph/ai';
 import {
+  attributionSummary,
   createLeadMonitor,
   deleteLeadMonitor,
   draftCommunityLeadReply,
@@ -44,6 +45,8 @@ export interface LeadRouteDeps {
   readonly leadSources?: ((monitor: LeadMonitor) => readonly FeedSource[]) | undefined;
   /** Google search (ValueSERP) for the `web` source. */
   readonly searcher?: WebSearcher | undefined;
+  /** The public origin the pixel snippet points at. */
+  readonly origin?: ((request: Request) => string) | undefined;
 }
 
 const monitorFields = {
@@ -119,6 +122,24 @@ export function leadRoutes(deps: LeadRouteDeps): Hono<AppEnv> {
       judgeEnabled: Boolean(deps.model),
       // Stated so every client can say it: a human posts, the product never does.
       posting: 'manual',
+    });
+  });
+
+  /**
+   * Replies to revenue: replies marked sent, and the visits, signups and
+   * purchases the pixel traced back to them, with the snippet to install.
+   */
+  router.get('/attribution', async (c) => {
+    const actor = c.get('actor');
+    const days = Number(c.req.query('days') ?? 30) || 30;
+    const origin = deps.origin?.(c.req.raw) ?? new URL(c.req.url).origin;
+    return c.json({
+      summary: await attributionSummary(c.get('db'), actor.workspaceId, { days }),
+      pixel: {
+        script: `<script async src="${origin}/api/v1/public/buyers/px.js"></script>`,
+        signup: "og('signup');",
+        purchase: "og('purchase', 49);",
+      },
     });
   });
 

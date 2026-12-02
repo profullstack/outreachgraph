@@ -145,9 +145,75 @@ Rules:
 - Mention the product at most once, only where it fits, and disclose the affiliation plainly ("I work on X" / "I built X").
 - Match the community's tone: plain, short, no marketing language, no emojis, no hashtags, no exclamation marks.
 {{LENGTH}}
-- No greeting line, no sign-off, and at most one link: the demo video when there is one (showing beats describing), otherwise the product URL.
+- No greeting line, no sign-off.
+{{LINKS}}
 - Never claim features you were not told about. Never invent numbers or customers.
 Return only the reply text.`;
+
+const LINK_RULE =
+  '- At most one link: the demo video when there is one (showing beats describing), otherwise the product URL.';
+const NO_LINK_RULE =
+  '- No links at all: this community bans self-promotional links. Name the product in plain words, once, only where it helps.';
+
+/**
+ * Communities whose rules ban self-promotion or links to your own product.
+ *
+ * Deliberately conservative: a link in one of these gets the reply removed and
+ * the account banned, and a reply without one still does its job. Reddit
+ * refuses servers, so the rules cannot be read live; the list is the rules as
+ * those subreddits publish them, lowercase, without the `r/`.
+ */
+const NO_LINK_SUBREDDITS: ReadonlySet<string> = new Set([
+  'askreddit',
+  'askscience',
+  'explainlikeimfive',
+  'personalfinance',
+  'legaladvice',
+  'programming',
+  'cscareerquestions',
+  'sysadmin',
+  'netsec',
+  'cybersecurity',
+  'entrepreneur',
+  'startups',
+  'smallbusiness',
+  'marketing',
+  'digitalmarketing',
+  'digital_marketing',
+  'seo',
+  'sales',
+  'freelance',
+  'accounting',
+  'humanresources',
+  'productmanagement',
+  'askmarketing',
+  'technology',
+  'linux',
+  'webdev',
+]);
+
+/** Whether a reply in this community may carry a link to the product. */
+export type LinkPolicy = 'allowed' | 'none';
+
+/** The link rule for one community: Reddit's strict subreddits take none. */
+export function linkPolicyFor(source: string, container?: string | undefined): LinkPolicy {
+  if (source !== 'reddit' || !container) return 'allowed';
+  const sub = container
+    .trim()
+    .replace(/^\/?r\//i, '')
+    .toLowerCase();
+  return NO_LINK_SUBREDDITS.has(sub) ? 'none' : 'allowed';
+}
+
+/** Removes every URL from a draft, for a community that bans links. */
+export function stripLinks(text: string): string {
+  return text
+    .replace(/\(?\s*https?:\/\/[^\s)]+\s*\)?/g, ' ')
+    .replace(/[ \t]+([.,;:!?])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/:\s*$/gm, '.')
+    .trim();
+}
 
 export interface LeadReplyInput {
   readonly source: string;
@@ -215,11 +281,14 @@ export function fitReply(text: string, limit: number): string {
   return url ? `${body.trim()} ${url}` : body.trim();
 }
 
-function draftSystem(limit: number | undefined): string {
+function draftSystem(limit: number | undefined, links: LinkPolicy = 'allowed'): string {
   const length = limit
     ? `- HARD LIMIT: at most ${limit - 30} characters in total, the link included; the network rejects anything longer. One to three short sentences.`
     : '- 40-120 words.';
-  return DRAFT_SYSTEM_HEAD.replace('{{LENGTH}}', length);
+  return DRAFT_SYSTEM_HEAD.replace('{{LENGTH}}', length).replace(
+    '{{LINKS}}',
+    links === 'none' ? NO_LINK_RULE : LINK_RULE,
+  );
 }
 
 function cleanDraft(raw: string): string {
@@ -236,13 +305,17 @@ export async function draftLeadReply(
   post: LeadReplyInput,
 ): Promise<string | undefined> {
   const limit = replyLimitFor(post.source);
-  const system = draftSystem(limit);
+  const links = linkPolicyFor(post.source, post.container);
+  const system = draftSystem(limit, links);
   const user =
-    `${brandBlock(brand)}\n\nPost (${post.source}${post.container ? `, ${post.container}` : ''}):\n` +
+    `${links === 'none' ? brandBlock({ ...brand, demoUrl: undefined }) : brandBlock(brand)}\n\nPost (${post.source}${post.container ? `, ${post.container}` : ''}):\n` +
     `${post.title ? `${post.title}\n\n` : ''}${post.text.slice(0, 3000)}`;
   const generated = await model.generate({ system, user, maxTokens: limit ? 250 : 600 });
   if (generated.refused) return undefined;
   let text = cleanDraft(generated.text);
+  // The prompt asks; this makes sure. A model that slips a link into a
+  // no-links subreddit costs the account, not just the reply.
+  if (links === 'none') text = stripLinks(text);
   if (text.length === 0) return undefined;
   if (!limit) return text.slice(0, 2000);
 

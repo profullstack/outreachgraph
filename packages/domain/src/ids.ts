@@ -107,6 +107,8 @@ export const ID_PREFIXES = {
   // Buyer leads: a brand's community monitor, and one post it matched.
   leadMonitor: 'lmn',
   communityLead: 'cld',
+  // A visit, signup or sale the pixel traced back to a lead's reply.
+  leadConversion: 'lcv',
   // A post about a link, drafted for one network and posted by a person.
   linkPost: 'lpo',
   // A piece of founder content in the workspace content studio.

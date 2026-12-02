@@ -34,10 +34,12 @@ import {
   cleanPainPhrases,
   draftLeadReply,
   judgeLeads,
+  linkPolicyFor,
   suggestMonitor,
   suggestPainPhrases,
   type LeadBrand,
   type LeadJudgement,
+  type LinkPolicy,
   type TextModel,
 } from '@outreachgraph/ai';
 import { now, queryAll, queryOne, type Client } from '@outreachgraph/db';
@@ -56,6 +58,7 @@ import {
 } from '@outreachgraph/providers';
 import { loadNotifySettings, notifyAddress } from './notify';
 import { emitWebhookEvent } from './webhooks';
+import { conversionsForLeads, tagReplyLinks, type LeadConversionCounts } from './reply-attribution';
 
 /**
  * `w3bs` is social.w3bs.org, a Bluesky PDS: its posts are Bluesky posts (the
@@ -200,6 +203,10 @@ export interface CommunityLead {
   readonly replyDraftedAt?: string | undefined;
   readonly digestedAt?: string | undefined;
   readonly createdAt: string;
+  /** Whether a reply here may carry a link: strict subreddits ban them. */
+  readonly linkPolicy: LinkPolicy;
+  /** What the reply's tagged links brought back, once the pixel has reported anything. */
+  readonly conversions?: LeadConversionCounts | undefined;
 }
 
 export interface LeadScanResult {
@@ -331,7 +338,24 @@ function toLead(row: LeadRow): CommunityLead {
     ...(row.reply_drafted_at ? { replyDraftedAt: row.reply_drafted_at } : {}),
     ...(row.digested_at ? { digestedAt: row.digested_at } : {}),
     createdAt: row.created_at,
+    linkPolicy: linkPolicyFor(row.source, row.container ?? undefined),
   };
+}
+
+async function withConversions(
+  db: Client,
+  workspaceId: string,
+  leads: CommunityLead[],
+): Promise<CommunityLead[]> {
+  const counts = await conversionsForLeads(
+    db,
+    workspaceId,
+    leads.map((lead) => lead.id),
+  );
+  return leads.map((lead) => {
+    const found = counts.get(lead.id);
+    return found ? { ...lead, conversions: found } : lead;
+  });
 }
 
 /* ------------------------------------------------------------- cleaning -- */
@@ -1192,7 +1216,7 @@ export async function listCommunityLeads(
       LIMIT ?`,
     args,
   );
-  return rows.map(toLead);
+  return withConversions(db, workspaceId, rows.map(toLead));
 }
 
 export async function getCommunityLead(
@@ -1207,7 +1231,9 @@ export async function getCommunityLead(
       WHERE l.workspace_id = ? AND l.id = ?`,
     [workspaceId, id],
   );
-  return row ? toLead(row) : undefined;
+  if (!row) return undefined;
+  const [lead] = await withConversions(db, workspaceId, [toLead(row)]);
+  return lead;
 }
 
 export async function updateCommunityLead(
@@ -1275,7 +1301,14 @@ export async function draftCommunityLeadReply(
     text: lead.excerpt,
   });
   if (!draft) throw new Error('the model declined to draft a reply for this post');
-  return updateCommunityLead(deps.db, workspaceId, id, { replyDraft: draft });
+  // Every link to the product carries this lead's tag, so the pixel can trace
+  // the visit, signup and sale back to this reply.
+  const tagged = tagReplyLinks(draft, {
+    productUrl: monitor.url,
+    leadId: lead.id,
+    source: lead.source,
+  });
+  return updateCommunityLead(deps.db, workspaceId, id, { replyDraft: tagged });
 }
 
 /* --------------------------------------------------------------- digest -- */

@@ -1023,6 +1023,36 @@ async function runBuyers({ client, args, flags }: CommandContext): Promise<strin
     return `${target} ${status}`;
   }
 
+  if (verb === 'preview') {
+    if (!target) throw new Error('og buyers preview <website>');
+    const { preview } = (await client.post('/public/buyers/preview', { url: target })) as {
+      preview: Record<string, unknown>;
+    };
+    const found = rows(preview, 'conversations');
+    const head = `read ${text(preview, 'read')} posts for ${text(preview.site as Record<string, unknown>, 'name')}`;
+    if (found.length === 0) return `${head}; nobody asked in the last two weeks under these words.`;
+    return [
+      head,
+      ...found.map(
+        (c) =>
+          `[fit ${text(c, 'fit')}] ${text(c, 'where')}: ${text(c, 'title')}\n  ${text(c, 'url')}`,
+      ),
+    ].join('\n');
+  }
+
+  if (verb === 'attribution') {
+    const { summary, pixel } = (await client.get('/buyer-leads/attribution')) as {
+      summary: Record<string, unknown>;
+      pixel: Record<string, unknown>;
+    };
+    return (
+      `last 30 days: ${text(summary, 'replies')} replies, ${text(summary, 'visits')} visits, ` +
+      `${text(summary, 'signups')} signups, ${text(summary, 'purchases')} purchases, ` +
+      `$${(Number(summary.revenueCents ?? 0) / 100).toFixed(2)}\n` +
+      `pixel: ${text(pixel, 'script')}\nthen ${text(pixel, 'signup')} / ${text(pixel, 'purchase')}`
+    );
+  }
+
   throw new Error(BUYERS_USAGE);
 }
 
@@ -1204,7 +1234,7 @@ async function runLinkPost({ client, args, flags }: CommandContext): Promise<str
 }
 
 const BUYERS_USAGE =
-  'og buyers list [--status new|replied|dismissed] [--monitor <id>] [--min-intent 60] | show <leadId> | draft <leadId> | replied|dismiss|reopen <leadId> | monitors | phrases <monitorId> [--generate] [--set a,b] [--add a,b] | add <name> [--url u] [--product <offeringId>] [--keywords a,b] [--phrases a,b] [--subreddits x,y] [--sources reddit,hackernews,bluesky,w3bs,web] [--min-intent 60] [--every 360] | set <monitorId> [same flags] [--pause|--resume] | scan <monitorId> | rm <monitorId>';
+  'og buyers list [--status new|replied|dismissed] [--monitor <id>] [--min-intent 60] | show <leadId> | draft <leadId> | replied|dismiss|reopen <leadId> | monitors | phrases <monitorId> [--generate] [--set a,b] [--add a,b] | add <name> [--url u] [--product <offeringId>] [--keywords a,b] [--phrases a,b] [--subreddits x,y] [--sources reddit,hackernews,bluesky,w3bs,web] [--min-intent 60] [--every 360] | set <monitorId> [same flags] [--pause|--resume] | scan <monitorId> | rm <monitorId> | preview <website> | attribution';
 
 async function runAudience({ client, args, flags }: CommandContext): Promise<string> {
   const [verb = 'list', target] = args;

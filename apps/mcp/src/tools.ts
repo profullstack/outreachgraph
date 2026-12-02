@@ -711,6 +711,27 @@ export const TOOLS: readonly ToolDefinition[] = [
       client.post(`/buyer-leads/${encodeURIComponent(require(args, 'id'))}/draft`, {}),
   },
   {
+    name: 'preview_buyer_conversations',
+    title: 'See who is asking for what a website sells',
+    description:
+      'Reads a website, searches the last two weeks of Reddit, Hacker News and Bluesky for people asking ' +
+      'for what it sells, and returns up to 12 posts scored for fit (0-100) with a reason. Stores nothing ' +
+      'and needs no monitor; cached a day per site. Use create_buyer_lead_monitor to keep watching.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+    run: (client, args) => client.post('/public/buyers/preview', { url: require(args, 'url') }),
+  },
+  {
+    name: 'buyer_reply_attribution',
+    title: 'Trace buyer-lead replies to visits, signups and sales',
+    description:
+      'Last 30 days: replies marked sent, and the visits, signups, purchases and revenue the pixel traced ' +
+      'back to their tagged links (og_ref=og.<lead id>), plus the pixel snippet to install on the site.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    run: (client) => client.get('/buyer-leads/attribution'),
+  },
+  {
     name: 'set_product_demo',
     title: 'Set a product demo video',
     description:
