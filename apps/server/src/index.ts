@@ -342,7 +342,7 @@ const chain = buildChain();
 // The same chain for someone waiting on a page (the public buyer preview):
 // c0mpute gets a short timeout so the fallback still helps them, as the house
 // rule asks. Background jobs keep the patient chain above.
-c0mputeTimeoutMs = Number(process.env.C0MPUTE_INTERACTIVE_TIMEOUT_MS ?? 12_000);
+c0mputeTimeoutMs = Number(process.env.C0MPUTE_INTERACTIVE_TIMEOUT_MS ?? 28_000);
 const interactiveChain = buildChain();
 c0mputeTimeoutMs = undefined;
 const interactiveModel =
