@@ -1545,7 +1545,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       'says whether it is waiting on us (need_reply), what the latest reply was labelled ' +
       '(interested, question, referral, not_interested, out_of_office, unsubscribe_request, ' +
       'bounce, other) and whether a drafted answer is waiting. Out-of-office notices and bounces ' +
-      'never count as a reply.',
+      'never count as a reply. Team Inbox adds ownership, follow-up dates and queues.',
     readOnly: true,
     inputSchema: {
       type: 'object',
@@ -1559,6 +1559,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           type: 'string',
           description: 'Only conversations whose latest reply has this label.',
         },
+        queue: { type: 'string', enum: ['mine', 'overdue'], description: 'Team Inbox queue.' },
         limit: { type: 'number' },
       },
     },
@@ -1566,6 +1567,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       client.get('/inbox', {
         filter: str(args, 'filter') ?? 'all',
         ...(str(args, 'label') ? { label: str(args, 'label') } : {}),
+        ...(str(args, 'queue') ? { queue: str(args, 'queue') } : {}),
         limit: String(typeof args.limit === 'number' ? Math.min(args.limit, 200) : 50),
       }),
   },
@@ -1583,6 +1585,33 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['personId'],
     },
     run: (client, args) => client.get(`/inbox/${require(args, 'personId')}`),
+  },
+  {
+    name: 'save_inbox_follow_up',
+    title: 'Save a conversation follow-up',
+    description:
+      'Set the owner, due date and next action for a Team Inbox conversation. Get the current ' +
+      'revision and assignable owner IDs from get_thread before editing. Complete a follow-up by ' +
+      'passing null for dueDate and nextAction. This tool sends no message.',
+    readOnly: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        personId: { type: 'string' },
+        ownerUserId: { type: ['string', 'null'] },
+        dueDate: { type: ['string', 'null'], description: 'Date as YYYY-MM-DD, UTC.' },
+        nextAction: { type: ['string', 'null'] },
+        revision: { type: 'integer', minimum: 0 },
+      },
+      required: ['personId', 'ownerUserId', 'dueDate', 'nextAction', 'revision'],
+    },
+    run: (client, args) =>
+      client.put(`/inbox/${encodeURIComponent(require(args, 'personId'))}/follow-up`, {
+        ownerUserId: args.ownerUserId,
+        dueDate: args.dueDate,
+        nextAction: args.nextAction,
+        revision: args.revision,
+      }),
   },
   {
     name: 'reply_to_thread',

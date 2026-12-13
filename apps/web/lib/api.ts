@@ -762,6 +762,22 @@ export async function fetchBilling(): Promise<BillingView> {
   return request<BillingView>('/billing');
 }
 
+export interface TeamInboxBillingView {
+  readonly active: boolean;
+  readonly included: boolean;
+  readonly paidUntil: string | null;
+  readonly priceUsd: number;
+  readonly days: number;
+  readonly canPurchase: boolean;
+  readonly returnStatus: 'pending' | 'confirmed' | 'expired' | null;
+}
+
+export async function fetchTeamInboxBilling(purchase?: string): Promise<TeamInboxBillingView> {
+  return request(
+    `/billing/team-inbox${purchase ? `?purchase=${encodeURIComponent(purchase)}` : ''}`,
+  );
+}
+
 /**
  * The /checkout page's view (@profullstack/checkout): plain JSON built by the
  * API, which owns the packs, the prices and the session. `search` is the
@@ -1215,6 +1231,21 @@ export async function fetchBlueskyIntegration(): Promise<BlueskyIntegrationView>
 // ------------------------------------------------------------------ inbox
 
 export type InboxFilter = 'need_reply' | 'replied' | 'sent' | 'all';
+export type InboxQueue = 'mine' | 'overdue';
+
+export interface InboxFollowUpView {
+  readonly ownerUserId: string | null;
+  readonly ownerName: string | null;
+  readonly dueDate: string | null;
+  readonly nextAction: string | null;
+  readonly revision: number;
+  readonly overdue: boolean;
+}
+
+export interface InboxOwnerView {
+  readonly userId: string;
+  readonly name: string;
+}
 
 export interface ReplyLabelView {
   readonly label: string;
@@ -1245,6 +1276,7 @@ export interface InboxConversationView {
   readonly last_message_preview: string | null;
   readonly label: ReplyLabelView | null;
   readonly pending_reply_id: string | null;
+  readonly follow_up?: InboxFollowUpView;
 }
 
 export interface InboxMessageView {
@@ -1280,17 +1312,28 @@ export interface InboxThreadView {
   readonly suppressed: boolean;
   readonly messages: readonly InboxMessageView[];
   readonly pending_reply: PendingReplyView | null;
+  readonly follow_up?: InboxFollowUpView;
+  readonly follow_up_edit?: { readonly owners: readonly InboxOwnerView[] } | null;
 }
 
 export async function fetchInbox(
   filter: InboxFilter = 'all',
   label?: string,
   product?: string,
-): Promise<{ conversations: InboxConversationView[] }> {
+  opts?: { queue?: InboxQueue; before?: string; beforePerson?: string },
+): Promise<{
+  conversations: InboxConversationView[];
+  team_inbox: boolean;
+  next_before?: string;
+  next_before_person?: string;
+}> {
   const query = new URLSearchParams({ filter, limit: '100' });
   if (label) query.set('label', label);
   if (product) query.set('product', product);
-  return request<{ conversations: InboxConversationView[] }>(`/inbox?${query.toString()}`);
+  if (opts?.queue) query.set('queue', opts.queue);
+  if (opts?.before) query.set('before', opts.before);
+  if (opts?.beforePerson) query.set('before_person', opts.beforePerson);
+  return request(`/inbox?${query.toString()}`);
 }
 
 export async function fetchThread(personId: string): Promise<InboxThreadView> {

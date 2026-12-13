@@ -16,7 +16,7 @@ interface Param {
 }
 
 interface Operation {
-  readonly method: 'get' | 'post' | 'patch' | 'delete';
+  readonly method: 'get' | 'post' | 'put' | 'patch' | 'delete';
   readonly path: string;
   readonly id: string;
   readonly summary: string;
@@ -720,6 +720,57 @@ export const OPERATIONS: readonly Operation[] = [
   },
 
   // --------------------------------------------------------------- inbox
+  {
+    method: 'get',
+    path: '/inbox',
+    id: 'listWorkspaceInbox',
+    tag: 'Inbox',
+    summary: 'List conversations across the workspace',
+    params: [
+      {
+        name: 'filter',
+        in: 'query',
+        description: 'Conversation status.',
+        schema: { type: 'string', enum: ['all', 'need_reply', 'replied', 'sent'] },
+      },
+      {
+        name: 'queue',
+        in: 'query',
+        description: 'Filter by Team Inbox follow-up state.',
+        schema: { type: 'string', enum: ['mine', 'overdue'] },
+      },
+    ],
+  },
+  {
+    method: 'get',
+    path: '/inbox/{person_id}',
+    id: 'getWorkspaceThread',
+    tag: 'Inbox',
+    summary: 'Read one workspace conversation',
+    description:
+      'Team Inbox returns follow_up and, for editors, the assignable teammates in follow_up_edit.',
+    params: [idParam('person_id', 'The person in the conversation.')],
+  },
+  {
+    method: 'put',
+    path: '/inbox/{person_id}/follow-up',
+    id: 'saveInboxFollowUp',
+    tag: 'Inbox',
+    summary: 'Save a Team Inbox follow-up',
+    description:
+      'Use the revision returned by the thread. Clear the due date and next action to complete the follow-up.',
+    params: [idParam('person_id', 'The person in the conversation.')],
+    body: {
+      type: 'object',
+      properties: {
+        ownerUserId: { type: ['string', 'null'] },
+        dueDate: { type: ['string', 'null'], format: 'date' },
+        nextAction: { type: ['string', 'null'], maxLength: 300 },
+        revision: { type: 'integer', minimum: 0 },
+      },
+      required: ['ownerUserId', 'dueDate', 'nextAction', 'revision'],
+    },
+  },
   {
     method: 'get',
     path: '/autogtm/campaigns/{campaign_id}/inbox',

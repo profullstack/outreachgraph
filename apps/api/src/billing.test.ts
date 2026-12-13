@@ -12,6 +12,8 @@ import { BLOCKCHAINS, CoinPayClient } from '@outreachgraph/payments';
 import { creditsFor } from '@outreachgraph/pipeline';
 import { queryOne } from '@outreachgraph/db';
 import { seedDatabase, SEED, type SeededDatabase } from './test-seed';
+import { startTeamInboxCheckout, teamInboxAccess, teamInboxBilling } from './team-inbox-billing';
+import type { RequestActor } from './context';
 import {
   billingOverview,
   handleCoinPayWebhook,
@@ -27,6 +29,14 @@ afterEach(() => {
 });
 
 const SECRET = 'whsec_test_secret';
+
+const teamBuyer: RequestActor = {
+  userId: SEED.userId,
+  organizationId: SEED.organizationId,
+  workspaceId: SEED.workspaceId,
+  role: 'owner',
+  credential: 'session',
+};
 
 function client(): CoinPayClient {
   return new CoinPayClient({
@@ -104,6 +114,67 @@ function sessionEvent(sessionId: string, status: string, paymentId = 'pay_real')
     },
   });
 }
+
+describe('Team Inbox checkout', () => {
+  test('reuses checkout, activates only after a signed confirmation, and stacks renewals once', async () => {
+    seeded = await seedDatabase('team-inbox-billing');
+    const { db } = seeded;
+    const recorded: { body?: Record<string, unknown> } = {};
+    const coinpay = stubbedClient('cs_team_inbox', recorded);
+    const origin = 'https://outreachgraph.test';
+    expect(await teamInboxAccess(db, SEED.workspaceId)).toMatchObject({ active: false });
+    expect(await teamInboxBilling(db, { ...teamBuyer, role: 'member' }, true)).toMatchObject({
+      canPurchase: false,
+    });
+    await expect(
+      startTeamInboxCheckout(db, coinpay, { ...teamBuyer, role: 'member' }, origin),
+    ).rejects.toThrow('Only an owner or admin');
+    const checkout = await startTeamInboxCheckout(db, coinpay, teamBuyer, origin);
+    expect(await startTeamInboxCheckout(db, coinpay, teamBuyer, origin)).toEqual(checkout);
+    expect(recorded.body).toMatchObject({ amount: 99, currency: 'USD' });
+    const id = (recorded.body?.metadata as { team_inbox_purchase_id: string })
+      .team_inbox_purchase_id;
+    expect(await teamInboxBilling(db, teamBuyer, true, id)).toMatchObject({
+      returnStatus: 'pending',
+    });
+    expect(await teamInboxAccess(db, SEED.workspaceId)).toMatchObject({ active: false });
+
+    const confirmed = sessionEvent('cs_team_inbox', 'confirmed');
+    await expect(
+      handleCoinPayWebhook(db, coinpay, { rawBody: confirmed, signature: null }),
+    ).rejects.toThrow('Missing webhook signature');
+    const detected = sessionEvent('cs_team_inbox', 'detected');
+    await handleCoinPayWebhook(db, coinpay, { rawBody: detected, signature: await sign(detected) });
+    expect(await teamInboxAccess(db, SEED.workspaceId)).toMatchObject({ active: false });
+
+    expect(
+      await handleCoinPayWebhook(db, coinpay, {
+        rawBody: confirmed,
+        signature: await sign(confirmed),
+      }),
+    ).toMatchObject({ handled: true, credited: false });
+    const access = await teamInboxAccess(db, SEED.workspaceId);
+    expect(access.active).toBe(true);
+    expect(await teamInboxAccess(db, 'wsp_other')).toMatchObject({ active: false });
+    expect(await teamInboxBilling(db, teamBuyer, true, id)).toMatchObject({
+      returnStatus: 'confirmed',
+    });
+    const forwarded = sessionEvent('cs_team_inbox', 'forwarded');
+    await handleCoinPayWebhook(db, coinpay, {
+      rawBody: forwarded,
+      signature: await sign(forwarded),
+    });
+    expect(await teamInboxAccess(db, SEED.workspaceId)).toEqual(access);
+
+    const renewal = stubbedClient('cs_team_renewal');
+    await startTeamInboxCheckout(db, renewal, teamBuyer, origin);
+    const renewed = sessionEvent('cs_team_renewal', 'confirmed', 'pay_renewed');
+    await handleCoinPayWebhook(db, renewal, { rawBody: renewed, signature: await sign(renewed) });
+    const next = await teamInboxAccess(db, SEED.workspaceId);
+    expect(Date.parse(next.paidUntil!) - Date.parse(access.paidUntil!)).toBe(31 * 86_400_000);
+    expect((await creditsFor(db, SEED.organizationId)).granted).toBe(0);
+  });
+});
 
 async function purchase(db: SeededDatabase['db'], paymentId = 'pay_stub'): Promise<string> {
   const result = await startCreditPurchase(db, stubbedClient(paymentId), {

@@ -138,6 +138,16 @@ Stop requests suppress further outreach. Suggested replies remain drafts for
 human review unless the workspace separately enables an eligible reply mode.
 CRM stages and notes may be synchronized with supported providers.
 
+Team Inbox lets members assign a workspace conversation to an active teammate,
+record the next action, and set a due date in UTC. Assigned to me and Overdue
+span campaigns in the current workspace. Completing the follow-up clears its
+deadline and next action while retaining the owner. A suppressed conversation
+stays out of the overdue queue. Viewers can read follow-ups.
+
+Team includes this feature. An owner or admin can also buy 31 days of access
+for one workspace for $99 through CoinPay. Verified payment activates access
+and another purchase extends it. The purchase never renews automatically.
+
 ## 28. Integrations
 
 Webhooks are signed. CRM sync is workspace-scoped. API keys and connected

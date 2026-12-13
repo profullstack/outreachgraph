@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { Avatar } from '../../../../components/avatar';
+import { InboxFollowUp } from '../../../../components/inbox-follow-up';
 import { InboxReply } from '../../../../components/inbox-reply';
 import { ReplyLabelChip } from '../../../../components/reply-label-chip';
 import {
@@ -23,8 +24,15 @@ export const metadata = { title: 'Conversation · OutreachGraph' };
  * a bounce — are shown muted and in the middle, where they happened, so the
  * reader knows why nobody answered without mistaking a robot for a person.
  */
-export default async function ThreadPage({ params }: { params: Promise<{ personId: string }> }) {
-  const { personId } = await params;
+export default async function ThreadPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ personId: string }>;
+  searchParams: Promise<{ back?: string }>;
+}) {
+  const [{ personId }, { back }] = await Promise.all([params, searchParams]);
+  const inboxUrl = typeof back === 'string' && back.startsWith('/inbox?') ? back : '/inbox';
 
   let thread: InboxThreadView;
   try {
@@ -52,7 +60,7 @@ export default async function ThreadPage({ params }: { params: Promise<{ personI
 
   return (
     <div className="pt-4">
-      <Link href="/inbox" className="text-accent text-sm underline">
+      <Link href={inboxUrl} className="text-accent text-sm underline">
         Back to the inbox
       </Link>
 
@@ -72,6 +80,26 @@ export default async function ThreadPage({ params }: { params: Promise<{ personI
         <p className="border-hot/40 bg-hot/5 text-hot mb-4 rounded-xl border p-3 text-sm">
           This person is on a do-not-contact list. Nothing more will be sent.
         </p>
+      ) : null}
+
+      {thread.follow_up && thread.follow_up_edit ? (
+        <InboxFollowUp
+          personId={person.id}
+          initial={thread.follow_up}
+          owners={thread.follow_up_edit.owners}
+        />
+      ) : thread.follow_up && !thread.suppressed ? (
+        <section className="border-border mb-4 rounded-xl border p-4 text-sm">
+          <h2 className="font-semibold">Follow-up</h2>
+          <p className="text-ink-muted">{thread.follow_up.ownerName ?? 'Unassigned'}</p>
+          {thread.follow_up.dueDate ? (
+            <p className={thread.follow_up.overdue ? 'text-hot' : 'text-ink-muted'}>
+              {thread.follow_up.overdue ? 'Overdue' : 'Due'}{' '}
+              <time dateTime={thread.follow_up.dueDate}>{thread.follow_up.dueDate}</time>
+            </p>
+          ) : null}
+          {thread.follow_up.nextAction ? <p>{thread.follow_up.nextAction}</p> : null}
+        </section>
       ) : null}
 
       <ol className="mb-4 space-y-3">

@@ -1704,6 +1704,16 @@ export function renderThread(thread: Record<string, unknown>): string {
     '',
   ];
 
+  const followUp = thread.follow_up as Record<string, unknown> | undefined;
+  if (followUp) {
+    lines.push(`Owner: ${text(followUp, 'ownerName', 'unassigned')}`);
+    if (followUp.dueDate) {
+      lines.push(`${followUp.overdue ? 'Overdue' : 'Due'}: ${text(followUp, 'dueDate')} UTC`);
+    }
+    if (followUp.nextAction) lines.push(`Next action: ${text(followUp, 'nextAction')}`);
+    lines.push('');
+  }
+
   for (const message of rows(thread, 'messages')) {
     const from = text(message, 'from');
     const who = from === 'them' ? 'THEM' : from === 'automated' ? 'AUTO' : 'US  ';
@@ -2632,7 +2642,7 @@ export const COMMANDS: readonly Command[] = [
   {
     name: 'inbox',
     usage:
-      'og inbox [--filter need_reply|replied|sent|all] [--label <label>] | og inbox show <personId> | og inbox reply <personId> "text"',
+      'og inbox [--filter need_reply|replied|sent|all] [--label <label>] [--queue mine|overdue] | og inbox show <personId> | og inbox reply <personId> "text" | og inbox follow-up <personId> [--owner <userId|none>] [--due <YYYY-MM-DD|none>] [--action <text|none>] [--done]',
     summary: 'Every conversation, what each reply was labelled, and answering one.',
     async run({ client, args, flags }) {
       const [sub, personId, ...rest] = args;
@@ -2640,6 +2650,33 @@ export const COMMANDS: readonly Command[] = [
       if (sub === 'show') {
         if (!personId) throw new Error('a person id is required: og inbox show <personId>');
         return renderThread((await client.get(`/inbox/${personId}`)) as Record<string, unknown>);
+      }
+
+      if (sub === 'follow-up') {
+        if (!personId) throw new Error('a person id is required: og inbox follow-up <personId>');
+        const path = `/inbox/${encodeURIComponent(personId)}`;
+        const thread = (await client.get(path)) as Record<string, unknown>;
+        const followUp = thread.follow_up as Record<string, unknown> | undefined;
+        const edit = thread.follow_up_edit as Record<string, unknown> | null | undefined;
+        if (!followUp) throw new Error('This workspace needs Team Inbox access.');
+        if (!edit) throw new Error('You cannot edit this follow-up.');
+
+        const owner = flagString(flags, 'owner');
+        const due = flagString(flags, 'due');
+        const action = flagString(flags, 'action');
+        const done = flags.done === true;
+        if (!owner && !due && !action && !done) {
+          const owners = rows(edit, 'owners').map((member) => `${member.userId}  ${member.name}`);
+          return ['Assignable teammates', ...owners].join('\n');
+        }
+        if (done && (due || action)) throw new Error('Use --done without --due or --action.');
+        await client.put(`${path}/follow-up`, {
+          ownerUserId: owner === 'none' ? null : (owner ?? followUp.ownerUserId),
+          dueDate: done || due === 'none' ? null : (due ?? followUp.dueDate),
+          nextAction: done || action === 'none' ? null : (action ?? followUp.nextAction),
+          revision: followUp.revision,
+        });
+        return done ? 'Follow-up completed.' : 'Follow-up saved.';
       }
 
       if (sub === 'reply') {
@@ -2660,26 +2697,35 @@ export const COMMANDS: readonly Command[] = [
       }
 
       if (sub !== undefined && sub !== 'list') {
-        throw new Error(`unknown inbox command "${sub}": use show or reply`);
+        throw new Error(`unknown inbox command "${sub}": use show, reply or follow-up`);
       }
 
-      const result = await client.get('/inbox', {
+      const queue = flagString(flags, 'queue');
+      const result = (await client.get('/inbox', {
         filter: flagString(flags, 'filter') ?? 'all',
         ...(flagString(flags, 'label') ? { label: flagString(flags, 'label') } : {}),
+        ...(queue ? { queue } : {}),
         limit: flagString(flags, 'limit') ?? '25',
-      });
+      })) as Record<string, unknown>;
+      if (queue && result.team_inbox === false)
+        throw new Error('This workspace needs Team Inbox access.');
       const conversations = rows(result, 'conversations');
       if (conversations.length === 0) return 'No conversations here yet.';
 
       return conversations
         .map((conv) => {
           const label = conv.label as { label?: string; confidence?: number } | null;
+          const followUp = conv.follow_up as Record<string, unknown> | undefined;
           return [
             pad(text(conv, 'person_id'), 22),
             pad(text(conv, 'status'), 11),
             pad(label?.label ?? '-', 20),
             pad(conv.pending_reply_id ? 'draft' : '', 6),
             text(conv, 'name'),
+            ...(followUp?.ownerName ? [`· ${text(followUp, 'ownerName')}`] : []),
+            ...(followUp?.dueDate
+              ? [`· ${followUp.overdue ? 'overdue' : 'due'} ${text(followUp, 'dueDate')}`]
+              : []),
           ].join(' ');
         })
         .join('\n');

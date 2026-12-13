@@ -402,6 +402,11 @@ export async function processDeletion(db: Client, deletionJobId: string): Promis
             updated_at = ? WHERE id = ?`,
       args: [now(), job.person_id],
     });
+    const followUps = await db.execute({
+      sql: 'DELETE FROM inbox_follow_ups WHERE person_id = ?',
+      args: [job.person_id],
+    });
+    counts.inbox_follow_ups = Number(followUps.rowsAffected ?? 0);
   }
 
   const stamp = now();
