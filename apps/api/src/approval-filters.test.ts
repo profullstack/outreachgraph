@@ -135,6 +135,16 @@ describe('filtering the approval queue', () => {
     expect(ids).not.toContain('rec_research_1');
   });
 
+  test('a legacy email handle without an at sign does not break the ready queue', async () => {
+    const { app, db } = await harness('filter-legacy-email-handle');
+    await add(db, 'rec_legacy', 'send_email', 'email', true, 'unknown');
+
+    const ready = await queue(app, 'ready');
+    const ids = ready.recommendations.map((row) => row.id);
+    expect(ids).toContain('rec_reply');
+    expect(ids).not.toContain('rec_legacy');
+  });
+
   test('research is the bucket the blank cards belong in', async () => {
     const { app, db } = await harness('filter-research');
     await add(db, 'rec_research_1', 'refresh_research', 'website', false);

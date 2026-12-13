@@ -18,20 +18,22 @@ export const metadata = { title: 'Sign in · OutreachGraph' };
  */
 /**
  * Only a path on this origin is accepted as a destination.
- *
- * `//evil.example` and `https://evil.example` are both valid values of a
- * `next` query parameter and both leave this site, so the check is "starts
- * with one slash and not two" rather than anything cleverer.
  */
-function safeNext(value: string | undefined): string {
-  if (!value || !value.startsWith('/') || value.startsWith('//')) return '/inbox';
+function safeNext(value: string | string[] | undefined): string {
+  if (
+    typeof value !== 'string' ||
+    !value.startsWith('/') ||
+    /^\/[\/\\]|[\u0000-\u001f]/.test(value)
+  ) {
+    return '/inbox';
+  }
   return value;
 }
 
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string }>;
+  searchParams: Promise<{ next?: string | string[] }>;
 }) {
   const { next } = await searchParams;
 
