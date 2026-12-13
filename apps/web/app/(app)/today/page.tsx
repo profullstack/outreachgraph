@@ -51,7 +51,7 @@ export default async function TodayPage() {
     ]);
     approvals = queue.recommendations;
   } catch (error) {
-    if (error instanceof NotAuthenticatedError) redirect('/login');
+    if (error instanceof NotAuthenticatedError) redirect('/login?next=%2Ftoday');
     if (error instanceof ApiUnavailableError) offline = true;
     else throw error;
   }

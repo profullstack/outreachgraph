@@ -68,7 +68,9 @@ const NON_BUYER_DESKS = new Set([
 /** SQL equivalent of `isNonBuyerDesk`, for recipient selection in queries. */
 export function nonBuyerDeskSql(addressExpression: string): string {
   const address = `lower(trim(${addressExpression}))`;
-  const local = `substr(${address}, 1, instr(${address}, '@') - 1)`;
+  // An imported handle can lack an @. Appending one keeps the length valid
+  // in Postgres and matches localPart's use of the whole value in that case.
+  const local = `substr(${address}, 1, instr(${address} || '@', '@') - 1)`;
   const withoutPlusTag =
     `CASE WHEN instr(${local}, '+') > 0 ` +
     `THEN substr(${local}, 1, instr(${local}, '+') - 1) ELSE ${local} END`;

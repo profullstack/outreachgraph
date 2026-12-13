@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { ProfileFields } from '@profullstack/profile/react';
 import { CoinpaySignInButton } from './coinpay-sign-in';
@@ -38,10 +37,7 @@ export function LoginForm({
   invite?: string;
   initialMode?: 'login' | 'register';
 }) {
-  const router = useRouter();
   const [mode, setMode] = useState<'login' | 'register'>(initialMode);
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | undefined>();
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -63,8 +59,8 @@ export function LoginForm({
         // The session cookie is set by this response.
         credentials: 'same-origin',
         body: JSON.stringify({
-          email,
-          password,
+          email: form.get('email'),
+          password: form.get('password'),
           ...profile,
           ...(mode === 'register' && invite ? { invite } : {}),
         }),
@@ -77,8 +73,7 @@ export function LoginForm({
         return;
       }
 
-      router.replace(next);
-      router.refresh();
+      window.location.replace(next);
     } catch {
       setError('could not reach the server');
     } finally {
@@ -87,16 +82,15 @@ export function LoginForm({
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-3">
+    <form method="post" onSubmit={submit} className="flex flex-col gap-3">
       <CoinpaySignInButton next={next} mode={mode} />
       <label className="flex flex-col gap-1">
         <span className="text-ink-muted text-xs font-medium">Email</span>
         <input
+          name="email"
           type="email"
           required
           autoComplete="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
           className="border-border bg-surface-raised rounded-xl border px-3 py-3"
         />
       </label>
@@ -108,12 +102,11 @@ export function LoginForm({
       <label className="flex flex-col gap-1">
         <span className="text-ink-muted text-xs font-medium">Password</span>
         <input
+          name="password"
           type="password"
           required
           minLength={mode === 'register' ? 12 : 1}
           autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
           className="border-border bg-surface-raised rounded-xl border px-3 py-3"
         />
         {mode === 'register' ? (
