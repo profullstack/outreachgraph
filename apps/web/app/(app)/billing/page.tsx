@@ -1,11 +1,14 @@
 import { redirect } from 'next/navigation';
 import { CreditPacks } from '../../../components/credit-packs';
 import { RedeemCode } from '../../../components/redeem-code';
+import { TeamInboxBilling } from '../../../components/team-inbox-billing';
 import {
   ApiUnavailableError,
   NotAuthenticatedError,
   fetchBilling,
+  fetchTeamInboxBilling,
   type BillingView,
+  type TeamInboxBillingView,
 } from '../../../lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -20,12 +23,21 @@ export const metadata = { title: 'Billing · OutreachGraph' };
  * queue could refuse every card with "the campaign budget is exhausted" and
  * offer nowhere to go about it. A refusal with no remedy reads as a bug.
  */
-export default async function BillingPage() {
+export default async function BillingPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ teamInboxPurchase?: string }>;
+}) {
+  const { teamInboxPurchase } = await searchParams;
   let billing: BillingView | undefined;
+  let teamInbox: TeamInboxBillingView | undefined;
   let offline = false;
 
   try {
-    billing = await fetchBilling();
+    [billing, teamInbox] = await Promise.all([
+      fetchBilling(),
+      fetchTeamInboxBilling(teamInboxPurchase),
+    ]);
   } catch (error) {
     if (error instanceof NotAuthenticatedError) redirect('/login');
     if (error instanceof ApiUnavailableError) offline = true;
@@ -53,6 +65,7 @@ export default async function BillingPage() {
         </p>
       ) : (
         <>
+          {teamInbox ? <TeamInboxBilling billing={teamInbox} /> : null}
           <CreditPacks initial={billing} />
           <RedeemCode />
         </>

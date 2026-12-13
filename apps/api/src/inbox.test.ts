@@ -114,6 +114,93 @@ async function conversation(
   return id;
 }
 
+describe('Team Inbox follow-ups', () => {
+  test('gates writes and queues, enforces scope, and keeps a due thread until completed', async () => {
+    const { app, seeded } = await harness('team-inbox-follow-up');
+    await conversation(seeded);
+    const path = `/inbox/${SEED.personId}`;
+    const edit = {
+      ownerUserId: SEED.userId,
+      dueDate: '2020-02-29',
+      nextAction: 'Send updated pricing',
+      revision: 0,
+    };
+
+    expect((await send(app, 'PUT', `${path}/follow-up`, edit)).status).toBe(403);
+    expect(await json(await get(app, '/inbox?queue=overdue'))).toMatchObject({
+      team_inbox: false,
+      conversations: [],
+    });
+
+    const stamp = now();
+    await seeded.db.batch([
+      {
+        sql: `INSERT INTO billing_accounts (id, organization_id, plan, status, created_at, updated_at)
+              VALUES ('bill_team', ?, 'team', 'active', ?, ?)`,
+        args: [SEED.organizationId, stamp, stamp],
+      },
+      {
+        sql: `INSERT INTO workspaces (id, organization_id, name, slug, created_at, updated_at)
+              VALUES ('wsp_other', ?, 'Other', 'other', ?, ?)`,
+        args: [SEED.organizationId, stamp, stamp],
+      },
+    ]);
+    expect(
+      (await send(app, 'PUT', `${path}/follow-up`, { ...edit, dueDate: '2023-02-29' })).status,
+    ).toBe(400);
+    expect(
+      (await send(app, 'PUT', `${path}/follow-up`, { ...edit, ownerUserId: 'usr_other' })).status,
+    ).toBe(400);
+    expect(await json(await get(app, path))).toMatchObject({
+      follow_up_edit: { owners: [{ userId: SEED.userId, name: 'Test User' }] },
+    });
+
+    const viewer = createApp({
+      db: seeded.db,
+      authenticate: async () => ({ ...ACTOR, role: 'viewer' }),
+    });
+    expect(await json(await get(viewer, path))).toMatchObject({ follow_up_edit: null });
+    expect((await send(viewer, 'PUT', `${path}/follow-up`, edit)).status).toBe(403);
+    const other = createApp({
+      db: seeded.db,
+      authenticate: async () => ({ ...ACTOR, workspaceId: 'wsp_other' }),
+    });
+    expect((await send(other, 'PUT', `${path}/follow-up`, edit)).status).toBe(404);
+
+    const saved = await send(app, 'PUT', `${path}/follow-up`, edit);
+    expect(saved.status).toBe(200);
+    expect(await json(saved)).toMatchObject({ follow_up: { ...edit, revision: 1, overdue: true } });
+    expect((await send(app, 'PUT', `${path}/follow-up`, edit)).status).toBe(409);
+    for (const queue of ['overdue', 'mine']) {
+      expect(await json(await get(app, `/inbox?queue=${queue}`))).toMatchObject({
+        team_inbox: true,
+        conversations: [
+          { person_id: SEED.personId, follow_up: { ownerName: 'Test User', overdue: true } },
+        ],
+      });
+    }
+    const completed = await send(app, 'PUT', `${path}/follow-up`, {
+      ...edit,
+      revision: 1,
+      dueDate: null,
+      nextAction: null,
+    });
+    expect(await json(completed)).toMatchObject({
+      follow_up: { ownerUserId: SEED.userId, revision: 2, overdue: false },
+    });
+    expect(await json(await get(app, '/inbox?queue=overdue'))).toMatchObject({ conversations: [] });
+    expect(await json(await get(app, '/inbox?queue=mine'))).toMatchObject({
+      conversations: [{ person_id: SEED.personId }],
+    });
+
+    await seeded.db.execute(
+      `UPDATE billing_accounts SET status = 'past_due' WHERE id = 'bill_team'`,
+    );
+    expect(await json(await get(app, path))).not.toHaveProperty('follow_up');
+    expect((await send(app, 'PUT', `${path}/follow-up`, edit)).status).toBe(403);
+  });
+});
+
 describe('GET /inbox', () => {
   test('each conversation names its product, and can be narrowed to one', async () => {
     const { app, seeded } = await harness('inbox-product');

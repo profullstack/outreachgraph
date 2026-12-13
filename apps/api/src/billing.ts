@@ -13,6 +13,7 @@ import { CREDIT_PACKS, creditPackById, newId, type CreditPack } from '@outreachg
 import { now, queryOne, type Client } from '@outreachgraph/db';
 import { creditsFor, grantCredits } from '@outreachgraph/pipeline';
 import { CoinPayClient, readWebhookEvent } from '@outreachgraph/payments';
+import { applyTeamInboxPayment } from './team-inbox-billing';
 
 export class BillingError extends Error {
   readonly status: number;
@@ -200,6 +201,8 @@ export async function handleCoinPayWebhook(
   // another product on the same CoinPayPortal business, or noise, and neither
   // is served by us retrying.
   if (!purchase) {
+    const teamInbox = await applyTeamInboxPayment(db, event);
+    if (teamInbox) return teamInbox;
     return { handled: false, credited: false, detail: `unknown payment ${event.refs.join(',')}` };
   }
 

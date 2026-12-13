@@ -10,8 +10,8 @@ import {
   fetchInbox,
   fetchProducts,
   relativeTime,
-  type InboxConversationView,
   type InboxFilter,
+  type InboxQueue,
 } from '../../../lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -38,17 +38,36 @@ function isFilter(value: string | undefined): value is InboxFilter {
 export default async function InboxPage({
   searchParams,
 }: {
-  searchParams: Promise<{ filter?: string; label?: string; product?: string }>;
+  searchParams: Promise<{
+    filter?: string;
+    label?: string;
+    product?: string;
+    queue?: string;
+    before?: string;
+    before_person?: string;
+  }>;
 }) {
-  const { filter: requested, label, product } = await searchParams;
-  const filter: InboxFilter = isFilter(requested) ? requested : 'need_reply';
+  const {
+    filter: requested,
+    label,
+    product,
+    queue: queueParam,
+    before,
+    before_person,
+  } = await searchParams;
+  const queue = queueParam === 'mine' || queueParam === 'overdue' ? queueParam : undefined;
+  const filter: InboxFilter = isFilter(requested) ? requested : queue ? 'all' : 'need_reply';
 
-  let conversations: InboxConversationView[];
+  let inbox: Awaited<ReturnType<typeof fetchInbox>>;
   let products: Awaited<ReturnType<typeof fetchProducts>> = [];
 
   try {
-    [{ conversations }, products] = await Promise.all([
-      fetchInbox(filter, label, product),
+    [inbox, products] = await Promise.all([
+      fetchInbox(filter, label, product, {
+        ...(queue ? { queue } : {}),
+        ...(before ? { before } : {}),
+        ...(before_person ? { beforePerson: before_person } : {}),
+      }),
       // The picker is a convenience; the inbox must render without it.
       fetchProducts().catch((error: unknown) => {
         if (error instanceof NotAuthenticatedError) throw error;
@@ -67,6 +86,28 @@ export default async function InboxPage({
     throw error;
   }
 
+  const { conversations, team_inbox: teamInbox } = inbox;
+  function inboxUrl(selected: InboxFilter, selectedQueue?: InboxQueue, selectedLabel = label) {
+    const query = new URLSearchParams({ filter: selected });
+    if (selectedQueue) query.set('queue', selectedQueue);
+    if (selectedLabel) query.set('label', selectedLabel);
+    if (product) query.set('product', product);
+    return `/inbox?${query}`;
+  }
+
+  const productPickerUrl = `/inbox?${new URLSearchParams({
+    filter,
+    ...(queue ? { queue } : {}),
+    ...(label ? { label } : {}),
+  })}`;
+  const nextPage = inbox.next_before
+    ? `${inboxUrl(filter, queue)}&${new URLSearchParams({
+        before: inbox.next_before,
+        ...(inbox.next_before_person ? { before_person: inbox.next_before_person } : {}),
+      })}`
+    : null;
+  const back = `${inboxUrl(filter, queue)}${before ? `&before=${encodeURIComponent(before)}` : ''}${before_person ? `&before_person=${encodeURIComponent(before_person)}` : ''}`;
+
   return (
     <div className="pt-4">
       <header className="mb-3">
@@ -81,7 +122,7 @@ export default async function InboxPage({
 
       {products.length > 1 ? (
         <CampaignPicker
-          basePath={`/inbox?filter=${filter}`}
+          basePath={productPickerUrl}
           param="product"
           selected={product}
           allLabel="All products"
@@ -91,14 +132,22 @@ export default async function InboxPage({
         />
       ) : null}
 
-      <nav aria-label="Filter" className="mb-4 flex gap-2">
-        {FILTERS.map((option) => (
+      <nav aria-label="Filter" className="mb-4 flex flex-wrap gap-2">
+        {[
+          ...FILTERS.map((option) => ({ ...option, queue: undefined })),
+          ...(teamInbox
+            ? ([
+                { value: 'all', label: 'Assigned to me', queue: 'mine' },
+                { value: 'all', label: 'Overdue', queue: 'overdue' },
+              ] as const)
+            : []),
+        ].map((option) => (
           <Link
-            key={option.value}
-            href={`/inbox?filter=${option.value}${product ? `&product=${encodeURIComponent(product)}` : ''}`}
-            aria-current={option.value === filter ? 'page' : undefined}
+            key={option.queue ?? option.value}
+            href={inboxUrl(option.value, option.queue)}
+            aria-current={option.value === filter && option.queue === queue ? 'page' : undefined}
             className={`rounded-full border px-3 py-1 text-sm ${
-              option.value === filter
+              option.value === filter && option.queue === queue
                 ? 'border-accent text-accent font-medium'
                 : 'border-border text-ink-muted'
             }`}
@@ -108,27 +157,41 @@ export default async function InboxPage({
         ))}
       </nav>
 
+      {!teamInbox ? (
+        <p className="text-ink-muted mb-4 text-sm">
+          Assign conversations and track follow-up deadlines with{' '}
+          <Link href="/billing#team-inbox" className="text-accent underline">
+            Team Inbox
+          </Link>
+          .
+        </p>
+      ) : null}
+
       {label ? (
         <p className="text-ink-muted mb-3 text-xs">
           Showing replies labelled <span className="text-ink font-medium">{label}</span>.{' '}
-          <Link href={`/inbox?filter=${filter}`} className="underline">
+          <Link href={inboxUrl(filter, queue, '')} className="underline">
             Clear
           </Link>
         </p>
       ) : null}
 
-      {conversations.length === 0 ? (
+      {queue && !teamInbox ? null : conversations.length === 0 ? (
         <div className="border-border text-ink-muted rounded-2xl border border-dashed p-8 text-center text-sm">
-          {filter === 'need_reply'
-            ? 'Nobody is waiting on you. Replies land here as the mailbox is read.'
-            : 'No conversations yet.'}
+          {queue === 'overdue'
+            ? 'No overdue follow-ups.'
+            : queue === 'mine'
+              ? 'No conversations assigned to you.'
+              : filter === 'need_reply'
+                ? 'Nobody is waiting on you. Replies land here as the mailbox is read.'
+                : 'No conversations yet.'}
         </div>
       ) : (
         <ul className="border-border divide-border divide-y overflow-hidden rounded-2xl border">
           {conversations.map((conv) => (
             <li key={conv.person_id}>
               <Link
-                href={`/inbox/${encodeURIComponent(conv.person_id)}`}
+                href={`/inbox/${encodeURIComponent(conv.person_id)}?${new URLSearchParams({ back })}`}
                 className="bg-surface-raised flex gap-3 p-4"
               >
                 <Avatar name={conv.name} src={conv.avatar_url} />
@@ -165,16 +228,42 @@ export default async function InboxPage({
                     {conv.pending_reply_id ? (
                       <span className="text-accent text-[11px] font-medium">Draft ready</span>
                     ) : null}
+                    {conv.follow_up && !conv.suppressed ? (
+                      <>
+                        <span className="text-ink-muted text-xs">
+                          {conv.follow_up.ownerName ?? 'Unassigned'}
+                        </span>
+                        {conv.follow_up.dueDate ? (
+                          <span
+                            className={`text-xs ${conv.follow_up.overdue ? 'text-hot font-medium' : 'text-ink-muted'}`}
+                          >
+                            {conv.follow_up.overdue ? 'Overdue' : 'Due'}{' '}
+                            <time dateTime={conv.follow_up.dueDate}>{conv.follow_up.dueDate}</time>
+                          </span>
+                        ) : null}
+                      </>
+                    ) : null}
                     {conv.suppressed ? (
                       <span className="text-hot text-[11px] font-medium">Do not contact</span>
                     ) : null}
                   </div>
+                  {conv.follow_up?.nextAction && !conv.suppressed ? (
+                    <p className="text-ink-muted mt-1 line-clamp-1 text-xs">
+                      {conv.follow_up.nextAction}
+                    </p>
+                  ) : null}
                 </div>
               </Link>
             </li>
           ))}
         </ul>
       )}
+
+      {nextPage ? (
+        <Link href={nextPage} className="text-accent mt-4 inline-block text-sm underline">
+          Older conversations
+        </Link>
+      ) : null}
     </div>
   );
 }

@@ -313,6 +313,7 @@ import {
 import { autogtmRoutes } from './autogtm';
 import { importReport, importReportCsv } from './import-report';
 import { inboxRoutes } from './inbox';
+import { startTeamInboxCheckout, teamInboxBilling } from './team-inbox-billing';
 import { crmRoutes, webhookRoutes } from './webhooks';
 import { coinpayRoutes, type CoinPayRouteDeps } from './coinpay-behind';
 import { keysRoutes } from './keys';
@@ -4064,6 +4065,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
               current_title = NULL, location = NULL, updated_at = ? WHERE id = ?`,
         args: [stamp, personId],
       },
+      { sql: 'DELETE FROM inbox_follow_ups WHERE person_id = ?', args: [personId] },
     ]);
 
     await repo.audit(db, {
@@ -6751,6 +6753,32 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   });
 
   // ---------------------------------------------------------------- billing
+  api.get('/billing/team-inbox', async (c) => {
+    return c.json(
+      await teamInboxBilling(
+        c.get('db'),
+        c.get('actor'),
+        options.coinpay !== undefined,
+        c.req.query('purchase'),
+      ),
+    );
+  });
+
+  api.post('/billing/team-inbox/checkout', async (c) => {
+    if (!options.coinpay) {
+      throw new ApiError(503, 'payments_unconfigured', 'This deployment cannot take payments.');
+    }
+    return c.json(
+      await startTeamInboxCheckout(
+        c.get('db'),
+        options.coinpay,
+        c.get('actor'),
+        (options.appUrl ?? 'https://outreachgraph.com').replace(/\/$/, ''),
+      ),
+      201,
+    );
+  });
+
   api.get('/billing', async (c) => {
     const actor = c.get('actor');
     const db = c.get('db');

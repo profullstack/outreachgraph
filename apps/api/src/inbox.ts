@@ -39,7 +39,18 @@ import {
 import { now, queryAll, queryOne, type Client } from '@outreachgraph/db';
 import { POLICY_VERSION } from '@outreachgraph/policy';
 import { ApiError, canApprove, type AppEnv, type RequestActor } from './context';
+import {
+  followUpBody,
+  followUpColumns,
+  followUpOwnerJoin,
+  followUpView,
+  inboxOwners,
+  loadFollowUp,
+  saveFollowUp,
+  type FollowUpRow,
+} from './inbox-follow-up';
 import * as repo from './repository';
+import { teamInboxAccess } from './team-inbox-billing';
 
 export interface InboxApproveResult {
   readonly ok: boolean;
@@ -74,7 +85,7 @@ const replyBody = z.object({
   subject: z.string().trim().min(1).max(300).optional(),
 });
 
-interface ConversationRow {
+interface ConversationRow extends FollowUpRow {
   person_id: string;
   display_name: string;
   current_title: string | null;
@@ -124,17 +135,27 @@ export function inboxRoutes(deps: InboxDeps): Hono<AppEnv> {
 
     const limit = clampPage(c.req.query('limit'));
     const before = c.req.query('before');
+    const beforePerson = c.req.query('before_person');
     const product = c.req.query('product');
+    const queue = c.req.query('queue');
+    if (queue !== undefined && queue !== 'mine' && queue !== 'overdue') {
+      throw ApiError.badRequest('queue must be mine or overdue');
+    }
+    const { active: teamInbox } = await teamInboxAccess(db, actor.workspaceId);
+    if (queue && !teamInbox) return c.json({ filter, team_inbox: false, conversations: [] });
+    const today = now().slice(0, 10);
 
     const rows = await listConversations(db, actor.workspaceId, {
       filter,
       ...(label ? { label: label as ReplyLabel } : {}),
-      limit,
+      limit: limit + 1,
       ...(before ? { before } : {}),
+      ...(beforePerson ? { beforePerson } : {}),
       ...(product ? { product } : {}),
+      ...(teamInbox ? { team: { today, userId: actor.userId, ...(queue ? { queue } : {}) } } : {}),
     });
 
-    const conversations = rows.map((row) => ({
+    const conversations = rows.slice(0, limit).map((row) => ({
       person_id: row.person_id,
       name: row.display_name,
       title: row.current_title,
@@ -162,14 +183,18 @@ export function inboxRoutes(deps: InboxDeps): Hono<AppEnv> {
         ? { label: row.last_label, confidence: row.last_label_confidence }
         : null,
       pending_reply_id: row.pending_reply_id,
+      ...(teamInbox ? { follow_up: followUpView(row, today, Number(row.suppressed) > 0) } : {}),
     }));
 
     const last = conversations[conversations.length - 1];
     return c.json({
       filter,
+      team_inbox: teamInbox,
       ...(label ? { label } : {}),
       conversations,
-      ...(conversations.length === limit && last ? { next_before: last.last_message_at } : {}),
+      ...(rows.length > limit && last
+        ? { next_before: last.last_message_at, next_before_person: last.person_id }
+        : {}),
     });
   });
 
@@ -192,9 +217,37 @@ export function inboxRoutes(deps: InboxDeps): Hono<AppEnv> {
   r.get('/:personId', async (c) => {
     const actor = c.get('actor');
     const db = c.get('db');
-    const thread = await loadThread(db, actor.workspaceId, c.req.param('personId'));
+    const personId = c.req.param('personId');
+    const thread = await loadThread(db, actor.workspaceId, personId);
     if (!thread) throw ApiError.notFound('conversation');
-    return c.json(thread);
+    if (!(await teamInboxAccess(db, actor.workspaceId)).active) return c.json(thread);
+
+    const canEdit = canApprove(actor) && !thread.suppressed;
+    const [followUp, owners] = await Promise.all([
+      loadFollowUp(db, actor.workspaceId, personId),
+      canEdit ? inboxOwners(db, actor.workspaceId) : [],
+    ]);
+    return c.json({
+      ...thread,
+      follow_up: followUpView(followUp, now().slice(0, 10), thread.suppressed),
+      follow_up_edit: canEdit ? { owners } : null,
+    });
+  });
+
+  r.put('/:personId/follow-up', async (c) => {
+    const actor = c.get('actor');
+    const db = c.get('db');
+    if (!canApprove(actor)) throw ApiError.forbidden('This role cannot edit follow-ups.');
+    if (!(await teamInboxAccess(db, actor.workspaceId)).active) {
+      throw ApiError.forbidden('Follow-ups are included in Team.');
+    }
+    const input = await parse(c.req.raw, followUpBody);
+    const personId = c.req.param('personId');
+    const thread = await loadThread(db, actor.workspaceId, personId);
+    if (!thread) throw ApiError.notFound('conversation');
+    if (thread.suppressed)
+      throw ApiError.conflict('This conversation is on a do-not-contact list.');
+    return c.json({ follow_up: await saveFollowUp(db, actor, personId, input) });
   });
 
   /**
@@ -345,8 +398,10 @@ async function listConversations(
     readonly label?: ReplyLabel;
     readonly limit: number;
     readonly before?: string;
+    readonly beforePerson?: string;
     /** Only conversations whose latest campaign sells this product. */
     readonly product?: string;
+    readonly team?: { today: string; userId: string; queue?: 'mine' | 'overdue' };
   },
 ): Promise<ConversationRow[]> {
   const conditions: string[] = [`p.status != 'deleted'`];
@@ -364,18 +419,35 @@ async function listConversations(
     args.push(options.label);
   }
   if (options.before) {
-    conditions.push('t.last_at < ?');
-    args.push(options.before);
+    if (options.beforePerson) {
+      conditions.push('(t.last_at < ? OR (t.last_at = ? AND t.person_id < ?))');
+      args.push(options.before, options.before, options.beforePerson);
+    } else {
+      conditions.push('t.last_at < ?');
+      args.push(options.before);
+    }
   }
   if (options.product) {
     conditions.push('o.id = ?');
     args.push(options.product);
   }
+  if (options.team?.queue === 'mine') {
+    conditions.push('inbox_owner.id = ?');
+    args.push(options.team.userId);
+  }
+  if (options.team?.queue === 'overdue') {
+    conditions.push(`f.due_date < ? AND NOT EXISTS (
+      SELECT 1 FROM suppression_keys sk
+       WHERE sk.match_key = 'person:' || t.person_id
+         AND (sk.scope = 'global' OR sk.workspace_id = ?)
+    )`);
+    args.push(options.team.today, workspaceId);
+  }
 
   return queryAll<ConversationRow>(
     db,
     `WITH agg AS (
-       SELECT i.person_id,
+       SELECT i.workspace_id, i.person_id,
               SUM(CASE WHEN i.direction = 'inbound' THEN 1 ELSE 0 END) AS inbound,
               SUM(CASE WHEN i.direction = 'outbound' THEN 1 ELSE 0 END) AS outbound,
               SUM(CASE WHEN i.direction = 'automated' THEN 1 ELSE 0 END) AS automated,
@@ -383,7 +455,7 @@ async function listConversations(
               GROUP_CONCAT(DISTINCT i.network) AS networks
          FROM interactions i
         WHERE i.workspace_id = ? AND i.state != 'clicked'
-        GROUP BY i.person_id
+        GROUP BY i.workspace_id, i.person_id
      ),
      t AS (
        SELECT agg.*,
@@ -422,13 +494,21 @@ async function listConversations(
               WHERE r.workspace_id = ? AND r.person_id = t.person_id AND r.status = 'pending'
                 AND r.reply_to_interaction_id IS NOT NULL
               ORDER BY r.created_at DESC LIMIT 1) AS pending_reply_id
+            ${options.team ? `, ${followUpColumns}` : ''}
        FROM t
        JOIN people p ON p.id = t.person_id
        LEFT JOIN companies co ON co.id = p.current_company_id
        LEFT JOIN campaigns c ON c.id = t.campaign_id
        LEFT JOIN offerings o ON o.id = c.offering_id
+       ${
+         options.team
+           ? `JOIN workspaces w ON w.id = t.workspace_id
+       LEFT JOIN inbox_follow_ups f ON f.workspace_id = w.id AND f.person_id = t.person_id
+       ${followUpOwnerJoin}`
+           : ''
+       }
       WHERE ${conditions.join(' AND ')}
-      ORDER BY t.last_at DESC
+      ORDER BY t.last_at DESC, t.person_id DESC
       LIMIT ?`,
     [
       workspaceId,
