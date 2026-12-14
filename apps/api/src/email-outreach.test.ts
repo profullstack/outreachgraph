@@ -20,7 +20,7 @@ import { testVault } from '@outreachgraph/secrets/testing';
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { Hono } from 'hono';
 import { now, queryOne, type Client } from '@outreachgraph/db';
-import type { Mailer, Message, SendResult } from '@outreachgraph/email';
+import { MailerError, type Mailer, type Message, type SendResult } from '@outreachgraph/email';
 import { connectEmailAccount } from '@outreachgraph/pipeline';
 import { createApp } from './app';
 import type { AppEnv, RequestActor } from './context';
@@ -259,6 +259,45 @@ describe('approving an email', () => {
     );
     expect(action?.status).toBe('failed');
     expect(action?.error).toContain('535');
+  });
+
+  test('holds an approved email until the next month when a concurrent send takes the last slot', async () => {
+    const today = new Date();
+    const reset = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1));
+    const mailer: Mailer = {
+      send: async () => {
+        throw new MailerError(
+          429,
+          `OutreachGraph has reached its monthly email budget. Next window starts ${reset.toISOString()}`,
+          'MONTHLY_QUOTA_EXHAUSTED',
+        );
+      },
+    };
+    const { app, db } = await harness('approve-monthly-limit', { mailer });
+    await makeEmailCard(db, { personEmail: 'jane@acme.com' });
+
+    const response = await approve(app);
+    expect(response.status).toBe(200);
+    const { delivery } = (await response.json()) as {
+      delivery: { sent: boolean; reason: string; deferredUntil: string };
+    };
+    expect(delivery.sent).toBe(false);
+    expect(delivery.reason).toContain('monthly email budget');
+    expect(delivery.deferredUntil >= reset.toISOString()).toBe(true);
+    const job = await queryOne<{ run_after: string }>(
+      db,
+      `SELECT run_after FROM jobs WHERE workspace_id = ? AND kind = 'deliver_email'`,
+      [SEED.workspaceId],
+    );
+    expect(Math.abs(Date.parse(job!.run_after) - Date.parse(delivery.deferredUntil))).toBeLessThan(
+      1000,
+    );
+    const action = await queryOne<{ status: string }>(
+      db,
+      'SELECT status FROM actions WHERE workspace_id = ?',
+      [SEED.workspaceId],
+    );
+    expect(action?.status).toBe('queued');
   });
 
   test('refuses, plainly, when the prospect has no published address', async () => {

@@ -52,6 +52,12 @@ import {
 } from '@profullstack/email-queue';
 import { MailerError, type SendResult } from './mailer';
 import {
+  MONTHLY_OUTREACH_BUDGET_CODE,
+  MONTHLY_OUTREACH_BUDGET_MESSAGE,
+  OUTREACH_MONTHLY_EMAIL_LIMIT,
+  outreachBudgetMonth,
+} from './monthly-budget';
+import {
   EMAIL_QUEUE_APPLICATION_ID,
   PostgresOutreachEmailAuditStore,
   type OutreachEmailAuditStore,
@@ -173,6 +179,7 @@ function statusForCode(code: string): number {
     case 'RECIPIENT_SUPPRESSED':
       return 409;
     case 'QUOTA_EXHAUSTED':
+    case MONTHLY_OUTREACH_BUDGET_CODE:
       return 429;
     case 'CONFIG_INVALID':
       return 503;
@@ -240,6 +247,15 @@ export class OutreachEmailQueue {
     return this.#config.auditStore;
   }
 
+  async monthlyHold(
+    at: Date = new Date(),
+  ): Promise<{ reason: string; retryAt: string } | undefined> {
+    const { start, reset } = outreachBudgetMonth(at);
+    if ((await this.#config.auditStore.monthlyBudgetUsed(start)) < OUTREACH_MONTHLY_EMAIL_LIMIT)
+      return;
+    return { reason: `${MONTHLY_OUTREACH_BUDGET_MESSAGE}${reset}`, retryAt: reset };
+  }
+
   /** The options every call into the package shares, for one tenant. */
   options(tenantId?: string, sender?: string): EmailQueueOptions {
     const blocked = this.#config.blockedSenders ?? [];
@@ -295,7 +311,34 @@ export class OutreachEmailQueue {
       existing.transport.close();
     }
 
-    const transport = outreachTransport(mailbox, this.#config.createTransport);
+    const smtp = outreachTransport(mailbox, this.#config.createTransport);
+    const transport: typeof smtp = {
+      ...smtp,
+      send: async (message, options) => {
+        if (options?.kind !== 'marketing' && options?.kind !== 'bulk') {
+          return smtp.send(message, options);
+        }
+        const { start, reset } = outreachBudgetMonth();
+        if (!(await this.#config.auditStore.reserveMonthlySend(start))) {
+          return {
+            ok: false,
+            status: 422,
+            retryable: false,
+            code: MONTHLY_OUTREACH_BUDGET_CODE,
+            error: `${MONTHLY_OUTREACH_BUDGET_MESSAGE}${reset}`,
+          };
+        }
+        const result = await smtp.send(message, options);
+        // An uncertain SMTP response may have delivered the message. Only a
+        // definite rejection restores room in the month that paid for it.
+        if (!result.ok && result.status) {
+          await this.#config.auditStore.refundMonthlySend(start).catch(() => {
+            console.warn('email-queue: could not release a rejected monthly send reservation');
+          });
+        }
+        return result;
+      },
+    };
     const handle = startEmailWorker(transport, this.options(undefined, mailboxSender(mailbox)));
     const entry: WorkerEntry = { fingerprint, transport, handle };
     this.#workers.set(id, entry);
@@ -369,6 +412,10 @@ export class OutreachEmailQueue {
         });
       let prior = await findAttempt();
       if (!prior || (prior.id === id && prior.status === 'CREATED')) {
+        if (options.kind === 'marketing' || options.kind === 'bulk') {
+          const hold = await this.monthlyHold();
+          if (hold) throw new MailerError(429, hold.reason, MONTHLY_OUTREACH_BUDGET_CODE);
+        }
         let job: EmailJobStatus | undefined;
         try {
           job = await queueEmail(transport, message, options.kind, {
@@ -463,6 +510,9 @@ export class OutreachEmailQueue {
           status: ACCEPTED.has(state) ? 250 : state === 'UNKNOWN' ? 0 : smtpStatusOf(error),
           ...(state === 'SUPPRESSED' && /suppressed/i.test(error ?? '')
             ? { code: 'RECIPIENT_SUPPRESSED' }
+            : {}),
+          ...(state === 'FAILED' && error?.startsWith(MONTHLY_OUTREACH_BUDGET_MESSAGE)
+            ? { code: MONTHLY_OUTREACH_BUDGET_CODE }
             : {}),
         };
       }
@@ -625,6 +675,7 @@ export async function startOutreachEmailQueue(input: {
   for (const warning of warnings) log(`email-queue: ${warning}`);
   log(
     `email-queue: on (each mailbox sends only as its own login; ` +
+      `${OUTREACH_MONTHLY_EMAIL_LIMIT}/UTC month; ` +
       `${queue.options().maxRecipientDomainPer24Hours}/recipient domain/day)`,
   );
   configureOutreachEmailQueue(queue);

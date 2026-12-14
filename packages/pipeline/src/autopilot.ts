@@ -37,7 +37,7 @@ import type { Mailer } from '@outreachgraph/email';
 import { draftForRecommendation, type TextModel } from '@outreachgraph/ai';
 import { mailerForSend, mailerForWorkspace } from './email-account';
 import { workspaceLocked } from './workspace-keys';
-import { SmtpMailer, type SmtpCredentials } from '@outreachgraph/email';
+import { monthlyOutreachRetryAt, SmtpMailer, type SmtpCredentials } from '@outreachgraph/email';
 import { emitEvent } from './events';
 import {
   defaultEmailSubject,
@@ -945,7 +945,11 @@ export async function runAutopilot(
     if (mailbox.kind === 'deferred') {
       await note(mailbox.reason);
       // Nobody else can be sent to either, so there is no point reading on.
-      if (mailbox.code === 'all_capped' || mailbox.code === 'workspace_ceiling') {
+      if (
+        mailbox.code === 'all_capped' ||
+        mailbox.code === 'workspace_ceiling' ||
+        mailbox.code === 'monthly_ceiling'
+      ) {
         completed = false;
         break;
       }
@@ -1080,6 +1084,15 @@ export async function runAutopilot(
       budgetState = await budgetStatus(db, workspaceId, at);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (monthlyOutreachRetryAt(error)) {
+        await db.execute({
+          sql: `UPDATE actions SET status = 'cancelled', error = ? WHERE id = ?`,
+          args: [message, actionId],
+        });
+        await note(message);
+        completed = false;
+        break;
+      }
       failed += 1;
 
       // Left as `failed` with the reason attached, and the recommendation left

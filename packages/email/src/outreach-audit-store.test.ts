@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { createTestDatabase } from '@outreachgraph/db';
+import { OUTREACH_MONTHLY_EMAIL_LIMIT, outreachBudgetMonth } from './monthly-budget';
 import { SQL } from 'bun';
 import type { EmailAuditRecord } from '@profullstack/email-queue';
 import {
@@ -58,3 +60,41 @@ test.skipIf(!url)(
     }
   },
 );
+
+test.skipIf(!url)('Postgres atomically reserves the last UTC month slot', async () => {
+  const database = await createTestDatabase('outreach-monthly-budget', { migrated: false });
+  const db = new SQL(database.url);
+  const first = await db.reserve();
+  const second = await db.reserve();
+  try {
+    const store = (session: typeof first) =>
+      new PostgresOutreachEmailAuditStore({
+        async query(text, params = []) {
+          return { rows: await session.unsafe(text, params) };
+        },
+      });
+    const primary = store(first);
+    await primary.migrate();
+    const { start, reset } = outreachBudgetMonth();
+    await first.unsafe(
+      'UPDATE outreach_email_monthly_usage SET used = $1 WHERE month_started_at = $2',
+      [OUTREACH_MONTHLY_EMAIL_LIMIT - 1, start],
+    );
+
+    const reservations = await Promise.all([
+      primary.reserveMonthlySend(start),
+      store(second).reserveMonthlySend(start),
+    ]);
+    expect(reservations.sort()).toEqual([false, true]);
+    expect(await primary.monthlyBudgetUsed(start)).toBe(OUTREACH_MONTHLY_EMAIL_LIMIT);
+    expect(await primary.reserveMonthlySend(reset)).toBe(true);
+    await primary.refundMonthlySend(start);
+    expect(await primary.reserveMonthlySend(start)).toBe(true);
+    expect(await primary.monthlyBudgetUsed(reset)).toBe(1);
+  } finally {
+    first.release();
+    second.release();
+    await db.close();
+    database.cleanup();
+  }
+});

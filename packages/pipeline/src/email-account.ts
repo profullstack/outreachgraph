@@ -28,6 +28,7 @@ import { newId } from '@outreachgraph/domain';
 import { now, queryOne, type Client } from '@outreachgraph/db';
 import {
   ImapReader,
+  outreachEmailQueue,
   SmtpMailer,
   type ImapCredentials,
   type Mailer,
@@ -454,6 +455,7 @@ export type SendingMailbox =
         | 'continuity_paused'
         | 'continuity_blocked'
         | 'workspace_ceiling'
+        | 'monthly_ceiling'
         | 'keys_locked';
       readonly retryAt: string;
     }
@@ -510,6 +512,9 @@ export async function mailerForSend(
       : { kind: 'none' };
 
   const at = options.at ?? new Date();
+  const monthlyHold = await outreachEmailQueue()?.monthlyHold(at);
+  if (monthlyHold) return { kind: 'deferred', code: 'monthly_ceiling', ...monthlyHold };
+
   if ((await emailsSentToday(db, workspaceId, at)) >= EMAIL_DAILY_CEILING) {
     const tomorrow = new Date(
       Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + 1),

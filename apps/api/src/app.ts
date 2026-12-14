@@ -273,6 +273,7 @@ import {
 import {
   ConsoleMailer,
   invitationEmail,
+  monthlyOutreachRetryAt,
   passwordResetEmail,
   SMTP_PRESETS,
   verificationEmail,
@@ -7573,6 +7574,9 @@ async function sendEmailAction(
     },
   );
 
+  if (!result.sent && result.retryAt && monthlyOutreachRetryAt(result.reason)) {
+    return holdEmailAction(db, actor, actionId, policyVersion, result.retryAt, result.reason);
+  }
   return result.sent ? { sent: true, to: result.to } : { sent: false, reason: result.reason };
 }
 
@@ -7587,6 +7591,7 @@ async function holdEmailAction(
   actionId: string,
   policyVersion: string,
   holdUntil: string,
+  reason = 'approved; held by a sending limit',
 ): Promise<{ sent: boolean; reason?: string; deferredUntil?: string }> {
   const queued = await scheduleEmailDelivery(db, {
     workspaceId: actor.workspaceId,
@@ -7597,7 +7602,7 @@ async function holdEmailAction(
   });
   return {
     sent: false,
-    reason: `approved; held by a sending limit, it will go out after ${queued.runAt}`,
+    reason: `${reason}, it will go out after ${queued.runAt}`,
     deferredUntil: queued.runAt,
   };
 }

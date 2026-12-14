@@ -48,6 +48,7 @@ export {
   type QueueMailbox,
 } from './queue';
 export { listUnsubscribeHeaders } from '@profullstack/email-queue';
+export { monthlyOutreachRetryAt } from './monthly-budget';
 export {
   classifyAutomated,
   ImapReader,

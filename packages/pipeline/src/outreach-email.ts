@@ -28,6 +28,7 @@ import { now, queryOne, type Client } from '@outreachgraph/db';
 import {
   listUnsubscribeHeaders,
   mailerErrorCode,
+  monthlyOutreachRetryAt,
   SmtpMailer,
   type Mailer,
 } from '@outreachgraph/email';
@@ -969,6 +970,8 @@ export async function deliverEmailAction(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const monthlyRetry = monthlyOutreachRetryAt(error);
+    if (monthlyRetry) return { sent: false, reason: message, retryAt: monthlyRetry };
 
     await recordEmailFailure(db, {
       workspaceId: input.workspaceId,
