@@ -28,6 +28,7 @@ import { newId } from '@outreachgraph/domain';
 import { now, queryOne, type Client } from '@outreachgraph/db';
 import {
   ImapReader,
+  OUTREACH_DAILY_EMAIL_LIMIT,
   SmtpMailer,
   type ImapCredentials,
   type Mailer,
@@ -446,7 +447,7 @@ export type SendingMailbox =
       readonly reason: string;
       /**
        * `all_capped` means no mailbox has room for anyone, not just this person;
-       * `workspace_ceiling` that the workspace sent `EMAIL_DAILY_CEILING` today.
+       * `workspace_ceiling` means the workspace spent its UTC-day email budget.
        */
       readonly code:
         | 'all_capped'
@@ -459,14 +460,6 @@ export type SendingMailbox =
     }
   /** Nothing can send: no active mailbox and no platform sender. */
   | { readonly kind: 'none' };
-
-/**
- * The most cold email one workspace sends in a UTC day, across every mailbox
- * and the platform sender (owner's call, 2026-10-26: "emails should be
- * throttled to maybe 1k/day max"). Approving is not limited; sending is, and
- * whatever is over the line waits for tomorrow.
- */
-export const EMAIL_DAILY_CEILING = 1_000;
 
 /** Emails the workspace has sent since the start of `at`'s UTC day. */
 async function emailsSentToday(db: Client, workspaceId: string, at: Date): Promise<number> {
@@ -510,13 +503,13 @@ export async function mailerForSend(
       : { kind: 'none' };
 
   const at = options.at ?? new Date();
-  if ((await emailsSentToday(db, workspaceId, at)) >= EMAIL_DAILY_CEILING) {
+  if ((await emailsSentToday(db, workspaceId, at)) >= OUTREACH_DAILY_EMAIL_LIMIT) {
     const tomorrow = new Date(
       Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + 1),
     ).toISOString();
     return {
       kind: 'deferred',
-      reason: `the workspace has sent ${EMAIL_DAILY_CEILING} emails today`,
+      reason: `the workspace has sent ${OUTREACH_DAILY_EMAIL_LIMIT} emails today`,
       code: 'workspace_ceiling',
       retryAt: tomorrow,
     };

@@ -14,6 +14,7 @@ import { MailerError } from './mailer';
 import { MemoryEmailAuditStore } from './memory-audit-store';
 import {
   EMAIL_QUEUE_APPLICATION_ID,
+  OUTREACH_DAILY_EMAIL_LIMIT,
   OutreachEmailQueue,
   type OutreachEmailQueueConfig,
 } from './queue';
@@ -63,6 +64,24 @@ function recorders() {
   };
   return { get, createTransport };
 }
+
+test('all queue producers use the same outreach budget across tenants and mailboxes', () => {
+  const queue = new OutreachEmailQueue({
+    redisUrl: 'redis://127.0.0.1:6379',
+    encryptionKey: KEY,
+    auditStore: new MemoryEmailAuditStore(),
+  });
+  expect(queue.options('workspace-a', 'sender-a@example.test')).toMatchObject({
+    applicationId: EMAIL_QUEUE_APPLICATION_ID,
+    maxApplicationPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
+    maxTenantPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
+  });
+  expect(queue.options('workspace-b', 'sender-b@example.test')).toMatchObject({
+    applicationId: EMAIL_QUEUE_APPLICATION_ID,
+    maxApplicationPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
+    maxTenantPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
+  });
+});
 
 describe.skipIf(!REDIS_URL)('outreach email queue (Redis)', () => {
   let queue: OutreachEmailQueue;

@@ -38,6 +38,7 @@ export {
   configureOutreachEmailQueue,
   DEFAULT_RECIPIENT_DOMAIN_CAP,
   EMAIL_QUEUE_APPLICATION_ID,
+  OUTREACH_DAILY_EMAIL_LIMIT,
   OUTREACH_MAILBOXES,
   OutreachEmailQueue,
   outreachEmailQueue,

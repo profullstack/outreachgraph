@@ -211,8 +211,11 @@ BullMQ on Redis schedules it, Postgres audits it, and its gates run first:
   and `OUTREACH_POSTAL_ADDRESS` in the text and HTML bodies, appended when the
   draft lacks it. Unsubscribes, IMAP stop-requests and IMAP bounces are written
   to the queue's suppression, which blocks every mailbox.
-- **Budgets.** At most `OUTREACH_MAX_PER_RECIPIENT_DOMAIN_PER_DAY` (default 3)
-  cold messages per recipient domain per mailbox per 24 hours.
+- **Budgets.** The SMTP queue reserves up to 20,000 messages per 24-hour
+  window across OutreachGraph. The workspace send check also caps each UTC day
+  at 20,000. Provider and mailbox limits can be lower.
+  `OUTREACH_MAX_PER_RECIPIENT_DOMAIN_PER_DAY` caps cold messages per recipient
+  domain per mailbox per 24 hours (default 3).
 - **Fail closed.** Without `EMAIL_QUEUE_REDIS_URL`, `EMAIL_QUEUE_ENCRYPTION_KEY`
   and a Postgres database, startup logs the problem and outreach email is off;
   nothing is ever sent directly.

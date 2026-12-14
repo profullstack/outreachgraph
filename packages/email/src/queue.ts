@@ -68,6 +68,9 @@ export function mailboxSender(mailbox: Pick<QueueMailbox, 'username'>): string {
   return mailbox.username.trim().toLowerCase();
 }
 
+/** Outreach email budget shared across all SMTP queue producers and mailboxes. */
+export const OUTREACH_DAILY_EMAIL_LIMIT = 20_000;
+
 /** Cold outreach to one recipient domain, per mailbox, per 24 hours. */
 export const DEFAULT_RECIPIENT_DOMAIN_CAP = 3;
 
@@ -248,6 +251,8 @@ export class OutreachEmailQueue {
       encryptionKey: this.#config.encryptionKey,
       requireEncryption: true,
       applicationId: EMAIL_QUEUE_APPLICATION_ID,
+      maxApplicationPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
+      maxTenantPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
       ...(tenantId ? { tenantId } : {}),
       auditStore: this.#config.auditStore,
       // Only the sending mailbox's own login; never a shared list.
@@ -625,6 +630,7 @@ export async function startOutreachEmailQueue(input: {
   for (const warning of warnings) log(`email-queue: ${warning}`);
   log(
     `email-queue: on (each mailbox sends only as its own login; ` +
+      `${OUTREACH_DAILY_EMAIL_LIMIT}/application/24h; ` +
       `${queue.options().maxRecipientDomainPer24Hours}/recipient domain/day)`,
   );
   configureOutreachEmailQueue(queue);
