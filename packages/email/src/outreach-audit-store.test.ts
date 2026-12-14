@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { randomBytes } from 'node:crypto';
+import { createTestDatabase } from '@outreachgraph/db';
 import { OUTREACH_MONTHLY_EMAIL_LIMIT, outreachBudgetMonth } from './monthly-budget';
 import { SQL } from 'bun';
 import type { EmailAuditRecord } from '@profullstack/email-queue';
@@ -62,14 +62,11 @@ test.skipIf(!url)(
 );
 
 test.skipIf(!url)('Postgres atomically reserves the last UTC month slot', async () => {
-  const db = new SQL(url!);
-  const schema = `monthly_budget_${randomBytes(6).toString('hex')}`;
-  await db.unsafe(`CREATE SCHEMA ${schema}`);
+  const database = await createTestDatabase('outreach-monthly-budget', { migrated: false });
+  const db = new SQL(database.url);
   const first = await db.reserve();
   const second = await db.reserve();
   try {
-    await first.unsafe(`SET search_path TO ${schema}`);
-    await second.unsafe(`SET search_path TO ${schema}`);
     const store = (session: typeof first) =>
       new PostgresOutreachEmailAuditStore({
         async query(text, params = []) {
@@ -97,7 +94,7 @@ test.skipIf(!url)('Postgres atomically reserves the last UTC month slot', async 
   } finally {
     first.release();
     second.release();
-    await db.unsafe(`DROP SCHEMA ${schema} CASCADE`);
     await db.close();
+    database.cleanup();
   }
 });
