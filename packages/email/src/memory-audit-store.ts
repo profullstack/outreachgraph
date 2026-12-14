@@ -10,12 +10,16 @@ import {
   normalizeRecipient,
   type EmailAuditEvent,
   type EmailAuditRecord,
-  type EmailAuditStore,
   type SuppressionEntry,
   type SuppressionRecord,
 } from '@profullstack/email-queue';
+import {
+  EMAIL_QUEUE_APPLICATION_ID,
+  type EmailAttempt,
+  type OutreachEmailAuditStore,
+} from './outreach-audit-store';
 
-export class MemoryEmailAuditStore implements EmailAuditStore {
+export class MemoryEmailAuditStore implements OutreachEmailAuditStore {
   readonly rows = new Map<string, Record<string, unknown>>();
   readonly suppressions = new Map<string, SuppressionRecord>();
 
@@ -23,14 +27,27 @@ export class MemoryEmailAuditStore implements EmailAuditStore {
 
   async create(record: EmailAuditRecord): Promise<void> {
     if (this.rows.has(record.id)) return;
+    if (
+      record.applicationId === EMAIL_QUEUE_APPLICATION_ID &&
+      record.idempotencyKey &&
+      this.#attempt(record.tenantId ?? '', record.idempotencyKey)
+    ) {
+      throw Object.assign(new Error('Duplicate email attempt'), {
+        code: '23505',
+        constraint: 'email_queue_messages_idempotency_idx',
+      });
+    }
     this.rows.set(record.id, {
       id: record.id,
       status: record.status,
+      sender: record.sender,
       recipient: record.recipient,
+      application_id: record.applicationId,
       idempotency_key: record.idempotencyKey ?? null,
       tenant_id: record.tenantId ?? null,
       error: record.error ?? null,
       provider_message_id: record.providerMessageId ?? null,
+      quota_deferred: false,
     });
   }
 
@@ -41,14 +58,34 @@ export class MemoryEmailAuditStore implements EmailAuditStore {
   ): Promise<void> {
     const row = this.rows.get(id);
     if (!row) return;
+    if (status === 'QUEUED' || status === 'PROCESSING') row.was_queued = true;
     row.status = status;
     row.error = details.error ?? null;
     if (details.providerMessageId) row.provider_message_id = details.providerMessageId;
+    row.quota_deferred =
+      !row.was_queued &&
+      !row.provider_message_id &&
+      status === 'DEFERRED' &&
+      /^Email budget exhausted in .+ scope\.$/.test(details.error ?? '');
   }
 
   async get(id: string): Promise<Record<string, unknown> | undefined> {
     const row = this.rows.get(id);
     return row ? { ...row } : undefined;
+  }
+
+  async findAttempt(tenantId: string, key: string): Promise<EmailAttempt | undefined> {
+    return this.#attempt(tenantId, key);
+  }
+
+  #attempt(tenantId: string, key: string): EmailAttempt | undefined {
+    const row = Array.from(this.rows.values()).find(
+      (entry) =>
+        entry.application_id === EMAIL_QUEUE_APPLICATION_ID &&
+        (entry.tenant_id ?? '') === tenantId &&
+        entry.idempotency_key === key,
+    );
+    return row ? ({ ...row } as unknown as EmailAttempt) : undefined;
   }
 
   async ingestProviderEvent(_event: EmailAuditEvent): Promise<boolean> {

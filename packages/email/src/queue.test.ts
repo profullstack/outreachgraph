@@ -9,10 +9,14 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { listUnsubscribeHeaders } from '@profullstack/email-queue';
+import { listUnsubscribeHeaders, mailJobId, queueIdentity } from '@profullstack/email-queue';
 import { MailerError } from './mailer';
 import { MemoryEmailAuditStore } from './memory-audit-store';
-import { OutreachEmailQueue, type OutreachEmailQueueConfig } from './queue';
+import {
+  EMAIL_QUEUE_APPLICATION_ID,
+  OutreachEmailQueue,
+  type OutreachEmailQueueConfig,
+} from './queue';
 import { SmtpMailer } from './smtp';
 
 const REDIS_URL = process.env.EMAIL_QUEUE_TEST_REDIS_URL;
@@ -139,6 +143,97 @@ describe.skipIf(!REDIS_URL)('outreach email queue (Redis)', () => {
     );
     expect(again.id).toBe(first.id!);
     expect(rec.get(creds.username).sent).toHaveLength(1);
+  });
+
+  async function seedPrior(
+    key: string,
+    recipient: string,
+    sender = knox().username,
+    id: string = randomUUID(),
+  ) {
+    await audit.create({
+      id,
+      applicationId: EMAIL_QUEUE_APPLICATION_ID,
+      tenantId: tenant,
+      provider: 'smtp',
+      transport: 'smtp',
+      sender,
+      recipient,
+      status: 'CREATED',
+      idempotencyKey: key,
+    });
+    return id;
+  }
+
+  test('an old job id with a quota refusal can be retried once without deleting the audit', async () => {
+    const creds = knox();
+    const to = 'legacy@acme.test';
+    const key = `outreach:${tenant}:per_legacy:rec_legacy`;
+    const original = cha0s();
+    const originalIdentity = queueIdentity(
+      { type: 'smtp', from: original.username },
+      original.host,
+    );
+    const old = await seedPrior(
+      key,
+      to,
+      original.username,
+      mailJobId(originalIdentity, cold(to, key), 'marketing'),
+    );
+    await audit.transition(old, 'DEFERRED', { error: 'Email budget exhausted in sender scope.' });
+
+    const mailer = new SmtpMailer(creds, { queue, createTransport: rec.createTransport });
+    const [delivered, replay] = await Promise.all([
+      mailer.send(cold(to, key)),
+      mailer.send(cold(to, key)),
+    ]);
+    expect(delivered.id).toBeDefined();
+    expect(replay).toEqual(delivered);
+    const originalMailer = new SmtpMailer(original, {
+      queue,
+      createTransport: rec.createTransport,
+    });
+    expect(await originalMailer.send(cold(to, key))).toEqual(delivered);
+    expect(await audit.get(old)).toMatchObject({ status: 'DEFERRED' });
+    expect(await audit.findAttempt(tenant, key + ':attempt-2')).toMatchObject({
+      provider_message_id: delivered.id!,
+    });
+    expect(rec.get(creds.username).sent).toHaveLength(1);
+    expect(rec.get(original.username).sent).toHaveLength(0);
+  });
+
+  test('a receipt recorded under another job id prevents any new send', async () => {
+    const creds = cha0s();
+    const to = 'receipt@acme.test';
+    const key = `outreach:${tenant}:per_receipt:rec_receipt`;
+    const old = await seedPrior(key, to);
+    await audit.transition(old, 'PROVIDER_ACCEPTED', { providerMessageId: 'old-receipt' });
+
+    const mailer = new SmtpMailer(creds, { queue, createTransport: rec.createTransport });
+    expect(await mailer.send(cold(to, key))).toEqual({ id: 'old-receipt' });
+    const changedRecipient = await mailer.send(cold('new@acme.test', key)).catch((e: unknown) => e);
+    expect(changedRecipient).toMatchObject({ code: 'DELIVERY_RECIPIENT_CHANGED' });
+    expect(rec.get(creds.username).sent).toHaveLength(0);
+  });
+
+  test('a collision during enqueue resolves to the receipt recorded by the other route', async () => {
+    const creds = cha0s();
+    const to = 'concurrent@acme.test';
+    const key = `outreach:${tenant}:per_race:rec_race`;
+    const create = audit.create.bind(audit);
+    audit.create = async (record) => {
+      await create({
+        ...record,
+        id: 'other-route',
+        status: 'PROVIDER_ACCEPTED',
+        providerMessageId: 'concurrent-receipt',
+      });
+      await create(record);
+    };
+    expect(await audit.findAttempt(tenant, key)).toBeUndefined();
+    const mailer = new SmtpMailer(creds, { queue, createTransport: rec.createTransport });
+    expect(await mailer.send(cold(to, key))).toEqual({ id: 'concurrent-receipt' });
+    expect(rec.get(creds.username).sent).toHaveLength(0);
   });
 
   test('a suppressed recipient is refused and nothing is sent', async () => {
