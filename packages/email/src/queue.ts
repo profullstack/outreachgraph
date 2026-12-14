@@ -30,12 +30,12 @@
 import { createHash } from 'node:crypto';
 import {
   EmailQueueError,
-  PostgresEmailAuditStore,
   createSmtpTransport,
   emailQueueConfigProblems,
   getProviderHealth,
   handleUnsubscribe,
   mailJobId,
+  normalizeRecipient,
   queueEmail,
   queueIdentity,
   startEmailWorker,
@@ -51,6 +51,13 @@ import {
   type SmtpTransportOptions,
 } from '@profullstack/email-queue';
 import { MailerError, type SendResult } from './mailer';
+import {
+  EMAIL_QUEUE_APPLICATION_ID,
+  PostgresOutreachEmailAuditStore,
+  type OutreachEmailAuditStore,
+} from './outreach-audit-store';
+
+export { EMAIL_QUEUE_APPLICATION_ID } from './outreach-audit-store';
 
 /** The only mailboxes OutreachGraph may send as. Never Resend, never another account. */
 /** The mailboxes Profullstack's own workspace sends from (documentation; not enforced per workspace). */
@@ -61,8 +68,6 @@ export function mailboxSender(mailbox: Pick<QueueMailbox, 'username'>): string {
   return mailbox.username.trim().toLowerCase();
 }
 
-export const EMAIL_QUEUE_APPLICATION_ID = 'outreachgraph';
-
 /** Cold outreach to one recipient domain, per mailbox, per 24 hours. */
 export const DEFAULT_RECIPIENT_DOMAIN_CAP = 3;
 
@@ -71,8 +76,8 @@ const DEFAULT_WAIT_MS = 120_000;
 const DEFAULT_POLL_MS = 200;
 
 /**
- * Attempts per stable key. A later attempt is made only when the audit proves
- * the earlier one never reached the provider or was definitely refused by it.
+ * Failed attempts per stable key. Pre-enqueue quota holds do not use this
+ * allowance.
  */
 const MAX_ATTEMPTS = 3;
 
@@ -97,7 +102,7 @@ export interface QueueMailbox {
 export interface OutreachEmailQueueConfig {
   readonly redisUrl: string;
   readonly encryptionKey: string;
-  readonly auditStore: EmailAuditStore;
+  readonly auditStore: OutreachEmailAuditStore;
   /** Profullstack, Inc.'s postal address. Unset, every marketing send is refused. */
   readonly postalAddress?: string | undefined;
   readonly maxRecipientDomainPer24Hours?: number;
@@ -200,6 +205,17 @@ function smtpStatusOf(text: string | undefined): number {
   return match ? Number(match[1]) : 0;
 }
 
+function isIdempotencyConflict(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === '23505' &&
+    'constraint' in error &&
+    error.constraint === 'email_queue_messages_idempotency_idx'
+  );
+}
+
 interface WorkerEntry {
   readonly fingerprint: string;
   readonly transport: DeliveryTransport & { close(): void };
@@ -209,6 +225,7 @@ interface WorkerEntry {
 export class OutreachEmailQueue {
   readonly #config: OutreachEmailQueueConfig;
   readonly #workers = new Map<string, WorkerEntry>();
+  readonly #deliveries = new Map<string, Promise<SendResult>>();
   #closed = false;
 
   constructor(config: OutreachEmailQueueConfig) {
@@ -312,25 +329,82 @@ export class OutreachEmailQueue {
         'IDEMPOTENCY_KEY_REQUIRED',
       );
     }
-    const transport = await this.worker(mailbox);
-    const identity = queueIdentity(transport);
-    const audit = this.#config.auditStore;
+    const scope = JSON.stringify([options.tenantId, base]);
+    const previous = this.#deliveries.get(scope);
+    const delivery = Promise.resolve(previous)
+      .catch(() => undefined)
+      .then(() => this.#deliver(mailbox, message, options, base));
+    this.#deliveries.set(scope, delivery);
+    try {
+      return await delivery;
+    } finally {
+      if (this.#deliveries.get(scope) === delivery) this.#deliveries.delete(scope);
+    }
+  }
 
-    // Find the attempt to make. The audit row for each attempt says whether
-    // the provider has it (receipt), might have it (stop), never got it or
-    // refused it (next attempt), or is still working on it (wait).
-    let key = base;
+  async #deliver(
+    mailbox: QueueMailbox,
+    message: QueuedMessage,
+    options: DeliverOptions,
+    base: string,
+  ): Promise<SendResult> {
+    const transport = await this.worker(mailbox);
+    const identity = queueIdentity(transport, transport.host);
+    const audit = this.#config.auditStore;
+    const sender = mailboxSender(mailbox);
+    const recipient = normalizeRecipient(
+      typeof message.to === 'string' ? message.to : (message.to[0] ?? ''),
+    );
+    const queueOptions = this.options(options.tenantId, sender);
+
+    // The audit key is scoped to the workspace, while BullMQ's id includes
+    // the route. Consult the audit even if the old route produces another id.
+    let failures = 0;
     for (let attempt = 0; ; attempt += 1) {
-      key = attempt === 0 ? base : `${base}:attempt-${attempt + 1}`;
+      const key = attempt === 0 ? base : `${base}:attempt-${attempt + 1}`;
       const id = mailJobId(identity, { ...message, idempotencyKey: key }, options.kind);
-      const prior = await audit.get(id).catch((error: unknown) => {
-        throw queueFailure(error);
-      });
-      const status = prior ? String(prior.status) : undefined;
-      if (!status || IN_FLIGHT.has(status)) break;
+      const findAttempt = () =>
+        audit.findAttempt(options.tenantId, key).catch((error: unknown) => {
+          throw queueFailure(error);
+        });
+      let prior = await findAttempt();
+      if (!prior || (prior.id === id && prior.status === 'CREATED')) {
+        let job: EmailJobStatus | undefined;
+        try {
+          job = await queueEmail(transport, message, options.kind, {
+            ...queueOptions,
+            auditStore: audit,
+            applicationId: EMAIL_QUEUE_APPLICATION_ID,
+            tenantId: options.tenantId,
+            idempotencyKey: key,
+          });
+        } catch (error) {
+          // Another route can claim the key between lookup and insert. Read
+          // its record and use the same rules as for any earlier attempt.
+          if (!isIdempotencyConflict(error)) throw queueFailure(error);
+          prior = await findAttempt();
+          if (!prior) throw queueFailure(error);
+        }
+        if (job) {
+          const result = job.result ?? (await this.#waitFor(job.id));
+          if (result.ok) return result.providerMessageId ? { id: result.providerMessageId } : {};
+          throw await this.#refusal(transport, options.tenantId, result, sender);
+        }
+      }
+      if (!prior) throw new Error('Missing email attempt after enqueue.');
+      const { status } = prior;
+      // Quota refusals happen before Redis gets a job. Leave the audit row
+      // in place so every route follows the same chain of attempt keys.
+      if (prior.quota_deferred) continue;
+      if (prior.recipient !== recipient) {
+        throw new MailerError(
+          409,
+          'An earlier attempt used a different recipient. Check the earlier delivery before retrying.',
+          'DELIVERY_RECIPIENT_CHANGED',
+        );
+      }
       if (ACCEPTED.has(status)) {
-        const providerId = prior?.provider_message_id;
-        return typeof providerId === 'string' ? { id: providerId } : {};
+        return prior.provider_message_id ? { id: prior.provider_message_id } : {};
       }
       if (status === 'UNKNOWN') {
         throw new MailerError(
@@ -346,8 +420,21 @@ export class OutreachEmailQueue {
           'RECIPIENT_SUPPRESSED',
         );
       }
-      if (attempt + 1 >= MAX_ATTEMPTS) {
-        const error = typeof prior?.error === 'string' ? prior.error : status;
+      if (IN_FLIGHT.has(status)) {
+        const result = await this.#waitFor(prior.id);
+        if (result.ok) return result.providerMessageId ? { id: result.providerMessageId } : {};
+        throw await this.#refusal(transport, options.tenantId, result, sender);
+      }
+      if (normalizeRecipient(prior.sender) !== sender) {
+        throw new MailerError(
+          409,
+          'An earlier attempt used a different sending mailbox. Check that mailbox before retrying.',
+          'DELIVERY_MAILBOX_CHANGED',
+        );
+      }
+      failures += 1;
+      if (failures >= MAX_ATTEMPTS) {
+        const error = prior.error ?? status;
         throw new MailerError(
           smtpStatusOf(error) || 500,
           `${MAX_ATTEMPTS} attempts of this message failed; not trying again (last: ${error})`,
@@ -355,23 +442,6 @@ export class OutreachEmailQueue {
         );
       }
     }
-
-    let job: EmailJobStatus;
-    try {
-      job = await queueEmail(transport, message, options.kind, {
-        ...this.options(options.tenantId, mailboxSender(mailbox)),
-        auditStore: audit,
-        applicationId: EMAIL_QUEUE_APPLICATION_ID,
-        tenantId: options.tenantId,
-        idempotencyKey: key,
-      });
-    } catch (error) {
-      throw queueFailure(error);
-    }
-
-    const result = job.result ?? (await this.#waitFor(job.id));
-    if (result.ok) return result.providerMessageId ? { id: result.providerMessageId } : {};
-    throw await this.#refusal(transport, options.tenantId, result, mailboxSender(mailbox));
   }
 
   /** Polls the audit row until the worker records a final state. */
@@ -532,7 +602,7 @@ export async function startOutreachEmailQueue(input: {
     return { problems, warnings };
   }
 
-  const auditStore = new PostgresEmailAuditStore(input.sql!);
+  const auditStore = new PostgresOutreachEmailAuditStore(input.sql!);
   try {
     await auditStore.migrate();
   } catch (error) {
