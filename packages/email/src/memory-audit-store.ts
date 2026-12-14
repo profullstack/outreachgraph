@@ -18,12 +18,29 @@ import {
   type EmailAttempt,
   type OutreachEmailAuditStore,
 } from './outreach-audit-store';
+import { MONTHLY_OUTREACH_BUDGET_MESSAGE, OUTREACH_MONTHLY_EMAIL_LIMIT } from './monthly-budget';
 
 export class MemoryEmailAuditStore implements OutreachEmailAuditStore {
   readonly rows = new Map<string, Record<string, unknown>>();
   readonly suppressions = new Map<string, SuppressionRecord>();
+  readonly monthlyUsage = new Map<string, number>();
 
   async migrate(): Promise<void> {}
+
+  async monthlyBudgetUsed(month: string): Promise<number> {
+    return this.monthlyUsage.get(month) ?? 0;
+  }
+
+  async reserveMonthlySend(month: string): Promise<boolean> {
+    const used = this.monthlyUsage.get(month) ?? 0;
+    if (used >= OUTREACH_MONTHLY_EMAIL_LIMIT) return false;
+    this.monthlyUsage.set(month, used + 1);
+    return true;
+  }
+
+  async refundMonthlySend(month: string): Promise<void> {
+    this.monthlyUsage.set(month, Math.max(0, (this.monthlyUsage.get(month) ?? 0) - 1));
+  }
 
   async create(record: EmailAuditRecord): Promise<void> {
     if (this.rows.has(record.id)) return;
@@ -63,10 +80,11 @@ export class MemoryEmailAuditStore implements OutreachEmailAuditStore {
     row.error = details.error ?? null;
     if (details.providerMessageId) row.provider_message_id = details.providerMessageId;
     row.quota_deferred =
-      !row.was_queued &&
       !row.provider_message_id &&
-      status === 'DEFERRED' &&
-      /^Email budget exhausted in .+ scope\.$/.test(details.error ?? '');
+      ((!row.was_queued &&
+        status === 'DEFERRED' &&
+        /^Email budget exhausted in .+ scope\.$/.test(details.error ?? '')) ||
+        (status === 'FAILED' && details.error?.startsWith(MONTHLY_OUTREACH_BUDGET_MESSAGE)));
   }
 
   async get(id: string): Promise<Record<string, unknown> | undefined> {

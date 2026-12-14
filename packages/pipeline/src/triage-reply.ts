@@ -67,7 +67,7 @@ import { budgetStatus } from './metering';
 import { deliverEmailAction, type AuditActor } from './outreach-email';
 import { matchKeysForPerson } from './suppression-keys';
 import { suppressAddress } from './unsubscribe';
-import { outreachEmailQueue } from '@outreachgraph/email';
+import { monthlyOutreachRetryAt, outreachEmailQueue } from '@outreachgraph/email';
 
 export interface TriageDeps {
   readonly db: Client;
@@ -674,6 +674,12 @@ async function sendUnattended(
   );
 
   if (!result.sent) {
+    if (monthlyOutreachRetryAt(result.reason)) {
+      await db.execute({
+        sql: `UPDATE actions SET status = 'cancelled', error = ? WHERE id = ?`,
+        args: [result.reason, actionId],
+      });
+    }
     await db.execute({
       sql: `UPDATE recommendations SET status = 'pending' WHERE id = ?`,
       args: [recommendationId],

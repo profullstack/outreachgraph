@@ -11,10 +11,15 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:tes
 import { randomBytes, randomUUID } from 'node:crypto';
 import { listUnsubscribeHeaders, mailJobId, queueIdentity } from '@profullstack/email-queue';
 import { MailerError } from './mailer';
+import {
+  MONTHLY_OUTREACH_BUDGET_CODE,
+  OUTREACH_MONTHLY_EMAIL_LIMIT,
+  monthlyOutreachRetryAt,
+  outreachBudgetMonth,
+} from './monthly-budget';
 import { MemoryEmailAuditStore } from './memory-audit-store';
 import {
   EMAIL_QUEUE_APPLICATION_ID,
-  OUTREACH_DAILY_EMAIL_LIMIT,
   OutreachEmailQueue,
   type OutreachEmailQueueConfig,
 } from './queue';
@@ -64,24 +69,6 @@ function recorders() {
   };
   return { get, createTransport };
 }
-
-test('all queue producers use the same outreach budget across tenants and mailboxes', () => {
-  const queue = new OutreachEmailQueue({
-    redisUrl: 'redis://127.0.0.1:6379',
-    encryptionKey: KEY,
-    auditStore: new MemoryEmailAuditStore(),
-  });
-  expect(queue.options('workspace-a', 'sender-a@example.test')).toMatchObject({
-    applicationId: EMAIL_QUEUE_APPLICATION_ID,
-    maxApplicationPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
-    maxTenantPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
-  });
-  expect(queue.options('workspace-b', 'sender-b@example.test')).toMatchObject({
-    applicationId: EMAIL_QUEUE_APPLICATION_ID,
-    maxApplicationPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
-    maxTenantPer24Hours: OUTREACH_DAILY_EMAIL_LIMIT,
-  });
-});
 
 describe.skipIf(!REDIS_URL)('outreach email queue (Redis)', () => {
   let queue: OutreachEmailQueue;
@@ -137,6 +124,34 @@ describe.skipIf(!REDIS_URL)('outreach email queue (Redis)', () => {
     idempotencyKey: key,
     tenantId: tenant,
     kind: 'marketing' as const,
+  });
+
+  test('the last monthly slot is shared by all outreach senders and workspaces', async () => {
+    const { start, reset } = outreachBudgetMonth();
+    audit.monthlyUsage.set(start, OUTREACH_MONTHLY_EMAIL_LIMIT - 1);
+    // Both producers see room. The worker must check again at the provider boundary.
+    audit.monthlyBudgetUsed = async () => OUTREACH_MONTHLY_EMAIL_LIMIT - 1;
+    const first = new SmtpMailer(knox(), { queue, createTransport: rec.createTransport });
+    const second = new SmtpMailer(cha0s(), { queue, createTransport: rec.createTransport });
+    const receipts = await Promise.allSettled([
+      first.send(cold('first@example.test', 'monthly-first')),
+      second.send({
+        ...cold('second@example.test', 'monthly-second'),
+        tenantId: 'another-workspace',
+      }),
+    ]);
+    expect(receipts.filter((item) => item.status === 'fulfilled')).toHaveLength(1);
+    const refused = receipts.find((item) => item.status === 'rejected');
+    expect(refused?.reason).toMatchObject({ code: MONTHLY_OUTREACH_BUDGET_CODE });
+    expect(monthlyOutreachRetryAt(refused?.reason)).toBe(reset);
+    expect(rec.get(knox().username).sent.length + rec.get(cha0s().username).sent.length).toBe(1);
+    expect(audit.monthlyUsage.get(start)).toBe(OUTREACH_MONTHLY_EMAIL_LIMIT);
+
+    await first.send({
+      ...cold('booking@example.test', 'monthly-booking'),
+      kind: 'transactional',
+    });
+    expect(audit.monthlyUsage.get(start)).toBe(OUTREACH_MONTHLY_EMAIL_LIMIT);
   });
 
   test('a queued send uses the stable key: replaying it does not send again', async () => {

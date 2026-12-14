@@ -38,7 +38,6 @@ export {
   configureOutreachEmailQueue,
   DEFAULT_RECIPIENT_DOMAIN_CAP,
   EMAIL_QUEUE_APPLICATION_ID,
-  OUTREACH_DAILY_EMAIL_LIMIT,
   OUTREACH_MAILBOXES,
   OutreachEmailQueue,
   outreachEmailQueue,
@@ -49,6 +48,7 @@ export {
   type QueueMailbox,
 } from './queue';
 export { listUnsubscribeHeaders } from '@profullstack/email-queue';
+export { monthlyOutreachRetryAt } from './monthly-budget';
 export {
   classifyAutomated,
   ImapReader,
