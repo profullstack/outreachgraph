@@ -76,5 +76,7 @@ export {
   leadAlertEmail,
   type DailyDigest,
   type DigestLead,
+  type DigestCampaign,
+  type DigestReply,
   type LeadAlert,
 } from './notifications';

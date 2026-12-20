@@ -151,6 +151,25 @@ export interface DigestLead {
   readonly avatarUrl?: string;
 }
 
+export interface DigestCampaign {
+  readonly name: string;
+  readonly status: string;
+  readonly peopleFound: number;
+  readonly messagesSent: number;
+  readonly repliesReceived: number;
+  readonly awaitingApproval: number;
+}
+
+/** The latest human reply by a contact in a campaign; never the message body. */
+export interface DigestReply {
+  readonly personId: string;
+  readonly personName: string;
+  readonly companyName?: string;
+  readonly campaignName: string;
+  readonly label?: string;
+  readonly count: number;
+}
+
 export interface DailyDigest {
   /** The UTC date this digest covers, `YYYY-MM-DD`. */
   readonly date: string;
@@ -181,6 +200,9 @@ export interface DailyDigest {
     readonly byNetwork: Readonly<Record<string, number>>;
   };
   readonly repliesReceived?: number;
+  readonly campaigns?: readonly DigestCampaign[];
+  readonly replies?: readonly DigestReply[];
+  readonly summary?: readonly string[];
   readonly leads: readonly DigestLead[];
   /** Campaigns that produced nothing, and why, when the reason is knowable. */
   readonly notes?: readonly string[];
@@ -195,13 +217,15 @@ export interface DailyDigest {
  */
 export function dailyDigestEmail(to: string, digest: DailyDigest, appUrl: string): Message {
   const base = appUrl.replace(/\/$/, '');
-  const quiet = digest.peopleFound === 0 && digest.messagesSent === 0;
+  const quiet = digest.peopleFound === 0 && digest.messagesSent === 0 && !digest.repliesReceived;
 
   const whose = digest.workspaceName ? ` · ${digest.workspaceName}` : '';
-  const subject = quiet
-    ? `Nothing new today${whose} · OutreachGraph`
-    : `${digest.peopleFound} new ${digest.peopleFound === 1 ? 'lead' : 'leads'}, ` +
-      `${digest.messagesSent} sent${whose} · OutreachGraph`;
+  const subject = digest.repliesReceived
+    ? `${digest.repliesReceived} ${digest.repliesReceived === 1 ? 'reply' : 'replies'}, ${digest.messagesSent} sent${whose} · OutreachGraph`
+    : quiet
+      ? `Nothing new today${whose} · OutreachGraph`
+      : `${digest.peopleFound} new ${digest.peopleFound === 1 ? 'lead' : 'leads'}, ` +
+        `${digest.messagesSent} sent${whose} · OutreachGraph`;
 
   // "Awaiting approval: 1117" was the line that got this digest replied to
   // with "why is it not sending?". Most of those cards were not waiting for
@@ -217,7 +241,7 @@ export function dailyDigestEmail(to: string, digest: DailyDigest, appUrl: string
     : '';
 
   const counts = [
-    `Sites read:        ${digest.sitesCrawled}`,
+    digest.campaigns ? '' : `Sites read:        ${digest.sitesCrawled}`,
     `New people:        ${digest.peopleFound}`,
     `Messages sent:     ${digest.messagesSent}`,
     queue
@@ -235,6 +259,18 @@ export function dailyDigestEmail(to: string, digest: DailyDigest, appUrl: string
     return `  · ${lead.personName}${where ? ` — ${where}` : ''}${score}${sent}`;
   });
 
+  const campaignRows = digest.campaigns?.slice(0, 20) ?? [];
+  const moreCampaigns = (digest.campaigns?.length ?? 0) - campaignRows.length;
+  const replyRows = digest.replies ?? [];
+  const moreReplies = Math.max(
+    0,
+    (digest.repliesReceived ?? 0) - replyRows.reduce((sum, r) => sum + r.count, 0),
+  );
+  const campaignLine = (c: DigestCampaign) =>
+    `${c.name} (${c.status}): ${c.peopleFound} discovered · ${c.messagesSent} sent · ${c.repliesReceived} ${c.repliesReceived === 1 ? 'reply' : 'replies'} · ${c.awaitingApproval} awaiting your approval`;
+  const replyLine = (r: DigestReply) =>
+    `${r.personName}${r.companyName ? ` at ${r.companyName}` : ''} — ${r.campaignName}${r.label ? ` · ${r.label.replace(/_/g, ' ')}` : ''}${r.count > 1 ? ` · ${r.count} replies` : ''}`;
+  const prospectLink = (r: DigestReply) => `${base}/prospects/${encodeURIComponent(r.personId)}`;
   const foot = footer(base);
 
   const text = [
@@ -244,9 +280,24 @@ export function dailyDigestEmail(to: string, digest: DailyDigest, appUrl: string
     '',
     ...counts,
     '',
-    quiet
+    digest.summary?.length
+      ? `Summary / next steps:\n${digest.summary.map((line) => `  · ${line}`).join('\n')}`
+      : '',
+    replyRows.length
+      ? `Who replied:\n${replyRows.map((r) => `  · ${replyLine(r)} — ${prospectLink(r)}`).join('\n')}\nOpen inbox: ${base}/inbox?filter=all`
+      : '',
+    moreReplies > 0
+      ? `${moreReplies} additional ${moreReplies === 1 ? 'reply' : 'replies'} — open the inbox for all.`
+      : '',
+    campaignRows.length
+      ? `Campaign activity:\n${campaignRows.map((c) => `  · ${campaignLine(c)}`).join('\n')}`
+      : '',
+    moreCampaigns > 0
+      ? `${moreCampaigns} more campaigns — open OutreachGraph for the full list.`
+      : '',
+    quiet && !digest.campaigns
       ? 'Nothing new came back today. Campaigns are still running.'
-      : leadLines.length
+      : !digest.campaigns && leadLines.length
         ? `New leads:\n${leadLines.join('\n')}`
         : '',
     digest.notes?.length ? `\nNotes:\n${digest.notes.map((n) => `  · ${n}`).join('\n')}` : '',
@@ -263,7 +314,7 @@ export function dailyDigestEmail(to: string, digest: DailyDigest, appUrl: string
       digest.workspaceName ? `${escapeHtml(digest.workspaceName)} · ` : ''
     }last 24 hours</p>`,
     '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px">',
-    row('Sites read', digest.sitesCrawled),
+    digest.campaigns ? '' : row('Sites read', digest.sitesCrawled),
     row('New people', digest.peopleFound),
     row('Messages sent', digest.messagesSent),
     queue
@@ -277,9 +328,24 @@ export function dailyDigestEmail(to: string, digest: DailyDigest, appUrl: string
     !queue && !needsYou ? row('Awaiting approval', digest.awaitingApproval) : '',
     digest.repliesReceived !== undefined ? row('Replies', digest.repliesReceived) : '',
     '</table>',
-    quiet
+    digest.summary?.length
+      ? `<h2 style="font-size:16px">Summary / next steps</h2><ul>${digest.summary.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>`
+      : '',
+    replyRows.length
+      ? `<h2 style="font-size:16px">Who replied</h2><ul>${replyRows.map((r) => `<li>${escapeHtml(replyLine(r))} — <a href="${escapeHtml(prospectLink(r))}">Open prospect</a></li>`).join('')}</ul><p><a href="${escapeHtml(`${base}/inbox?filter=all`)}">Open inbox</a></p>`
+      : '',
+    moreReplies > 0
+      ? `<p>${moreReplies} additional ${moreReplies === 1 ? 'reply' : 'replies'} — open the inbox for all.</p>`
+      : '',
+    campaignRows.length
+      ? `<h2 style="font-size:16px">Campaign activity</h2><ul>${campaignRows.map((c) => `<li style="margin-bottom:6px">${escapeHtml(campaignLine(c))}</li>`).join('')}</ul>`
+      : '',
+    moreCampaigns > 0
+      ? `<p>${moreCampaigns} more campaigns — open OutreachGraph for the full list.</p>`
+      : '',
+    quiet && !digest.campaigns
       ? '<p>Nothing new came back today. Campaigns are still running.</p>'
-      : digest.leads.length
+      : !digest.campaigns && digest.leads.length
         ? `<ul style="list-style:none;padding:0;margin:0 0 16px">${digest.leads
             .map((lead) => {
               const where = [lead.title, lead.companyName].filter(Boolean).join(' at ');

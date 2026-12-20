@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { now, queryAll, type Client } from '@outreachgraph/db';
+import type { TextModel } from '@outreachgraph/ai';
 import type { Mailer, Message, SendResult } from '@outreachgraph/email';
 import { seedDatabase, SEED, type SeededDatabase } from '../../../apps/api/src/test-seed';
 import { notifyAddress, loadNotifySettings, sendDailyDigest, sendLeadAlerts } from './notify';
 import { HoldLedger } from './autopilot';
+import { campaignSummary } from './campaign-digest';
 import { recordDiscovered } from './stages';
 
 let seeded: SeededDatabase | undefined;
@@ -356,7 +358,7 @@ describe('what the digest says about the queue', () => {
     expect(mail?.text).toContain(
       "1 held in the autopilot queue: the company inbox already had this week's messages.",
     );
-    expect(mail?.html).toContain('<img src="https://pics.example/jane.jpg"');
+    expect(mail?.html).not.toContain('https://pics.example/jane.jpg');
   });
 
   test('a workspace with nothing on autopilot still gets the plain count', async () => {
@@ -373,5 +375,146 @@ describe('what the digest says about the queue', () => {
     // The seed's one pending card is a reply on a manual network.
     expect(sent[0]?.text).toContain('Needs you:         1');
     expect(sent[0]?.text).not.toContain('Autopilot queue');
+  });
+});
+
+describe('campaign replies and summary', () => {
+  test('counts only real replies from the workspace and time window, without exposing message bodies', async () => {
+    seeded = await seedDatabase('digest-campaign-replies');
+    const { db } = seeded;
+    await setDigestHour(db, 9);
+    const sendAt = at(12);
+    const hoursAgo = (h: number) => new Date(sendAt.getTime() - h * 60 * 60 * 1000).toISOString();
+    const reply = async (
+      id: string,
+      state: string,
+      label: string | null,
+      age: number,
+      campaign: string | null = SEED.campaignId,
+      workspace: string = SEED.workspaceId,
+    ) => {
+      const date = hoursAgo(age);
+      await db.execute({
+        sql: `INSERT INTO interactions (id, workspace_id, person_id, campaign_id, network, direction,
+          state, reply_label, body, occurred_at, recorded_at)
+          VALUES (?, ?, ?, ?, 'email', 'inbound', ?, ?, 'private message content', ?, ?)`,
+        args: [id, workspace, SEED.personId, campaign, state, label, date, date],
+      });
+    };
+    const stamp = hoursAgo(20);
+    await db.execute({
+      sql: `INSERT INTO workspaces (id, organization_id, name, slug, created_at, updated_at)
+        VALUES ('wsp_other', ?, 'Other', 'other', ?, ?)`,
+      args: [SEED.organizationId, stamp, stamp],
+    });
+    await db.execute({
+      sql: `INSERT INTO campaigns (id, workspace_id, name, offering_id, status, created_at, updated_at)
+        VALUES ('cmp_other', 'wsp_other', 'Private other campaign', ?, 'running', ?, ?)`,
+      args: [SEED.offeringId, stamp, stamp],
+    });
+    await reply('reply_a', 'responded', 'question', 3);
+    await reply('reply_b', 'replied', 'interested', 2);
+    await reply('reply_old', 'replied', null, 26);
+    await reply('reply_ooo', 'responded', 'out_of_office', 1);
+    await reply('reply_bounce', 'responded', 'bounce', 1);
+    await reply('click', 'clicked', null, 1);
+    await reply('open', 'opened', null, 1);
+    await reply('unrelated', 'responded', null, 1, null);
+    await reply('other_workspace', 'responded', null, 1, 'cmp_other', 'wsp_other');
+    await reply('mismatched_campaign', 'responded', null, 1, 'cmp_other');
+    await reply('future', 'responded', null, -1);
+
+    const { sent, mailer } = recordingMailer();
+    const model: TextModel = {
+      generate: async (input) => {
+        // No prospect identity, campaign name, email address or message goes to c0mpute.
+        expect(input.user).not.toContain('Jane Smith');
+        expect(input.user).not.toContain('Developer Payments');
+        expect(input.user).not.toContain('private message content');
+        // A malicious or bad model reply cannot introduce arbitrary content.
+        return {
+          text: 'invented reply count 999',
+          model: 'stub',
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedTokens: 0,
+          refused: false,
+        };
+      },
+    };
+    expect(
+      await sendDailyDigest(
+        { db, mailer, appUrl: APP_URL, now: sendAt, digestModel: model },
+        SEED.workspaceId,
+      ),
+    ).toBe(true);
+    const mail = sent[0]!;
+    expect(mail.subject).toContain('2 replies');
+    expect(mail.text).toContain('Developer Payments: 2 new human replies. Review the inbox.');
+    expect(mail.text).toContain('Jane Smith at Acme — Developer Payments · interested · 2 replies');
+    expect(mail.html).toContain('/prospects/per_jane');
+    expect(mail.text).not.toContain('private message content');
+    expect(mail.text).not.toContain('Private other campaign');
+    expect(mail.text).not.toContain('999');
+    expect(mail.text).not.toContain('Nothing new came back');
+    expect(mail.text).not.toContain('Sites read');
+  });
+
+  test('c0mpute ranks verified observations; a failing model cannot suppress delivery', async () => {
+    const campaigns = [
+      {
+        name: 'First',
+        status: 'running',
+        peopleFound: 3,
+        messagesSent: 1,
+        repliesReceived: 0,
+        awaitingApproval: 2,
+      },
+    ];
+    const model: TextModel = {
+      generate: async () => ({
+        text: '[1]',
+        model: 'stub',
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        refused: false,
+      }),
+    };
+    expect(await campaignSummary(campaigns, model)).toEqual([
+      'First: discovered 3 new prospects in the last 24 hours.',
+    ]);
+    const broken: TextModel = {
+      generate: async () => {
+        throw new Error('unavailable');
+      },
+    };
+    expect((await campaignSummary(campaigns, broken))[0]).toContain(
+      '2 outreach items need your approval',
+    );
+  });
+
+  test('a failed digest send releases the claim and retries the same day', async () => {
+    seeded = await seedDatabase('digest-retry');
+    const { db } = seeded;
+    await setDigestHour(db, 9);
+    const sendAt = at(12);
+    const failing: Mailer = {
+      send: async () => {
+        throw new Error('temporary failure');
+      },
+    };
+    expect(
+      await sendDailyDigest(
+        { db, mailer: failing, appUrl: APP_URL, now: sendAt },
+        SEED.workspaceId,
+      ),
+    ).toBe(false);
+    expect((await loadNotifySettings(db, SEED.workspaceId)).last_digest_sent_on).toBeNull();
+    const { sent, mailer } = recordingMailer();
+    expect(
+      await sendDailyDigest({ db, mailer, appUrl: APP_URL, now: sendAt }, SEED.workspaceId),
+    ).toBe(true);
+    expect(sent).toHaveLength(1);
   });
 });
