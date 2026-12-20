@@ -9,6 +9,12 @@ export const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 const DEVICE_TTL = 600;
 const ACCESS_TTL = 3600;
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const DEVICE_PREFIX = 'og_device_';
+
+/** Public format prefix; every credential is generated from 256 random bits. */
+function mintDeviceToken(): string {
+  return `${DEVICE_PREFIX}${randomBytes(32).toString('base64url')}`;
+}
 const iso = (offset: number) => new Date(Date.now() + offset * 1000).toISOString();
 
 export async function startDevice(db: Client, origin: string) {
@@ -100,7 +106,7 @@ export async function pollDevice(db: Client, deviceCode: string) {
   const membership = await membershipForWorkspace(db, row.user_id, row.workspace_id);
   if (!membership || membership.role === 'viewer' || !(await isEmailVerified(db, row.user_id)))
     return { error: 'access_denied' } as const;
-  const token = 'og_device_' + randomBytes(32).toString('base64url');
+  const token = mintDeviceToken();
   const result = await db.execute({
     sql: `UPDATE cli_device_grants SET status = 'consumed', token_hash = ?, token_expires_at = ?
       WHERE device_hash = ? AND status = 'approved' AND expires_at > ?`,
