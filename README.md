@@ -416,3 +416,14 @@ campaign, which the policy engine enforces at send time like any other cap. Noth
 surface can send outside the engine: a reply is a `send_email` card marked as a follow-up,
 approved by the call itself, and refused with 409 when the lead is suppressed or the budget is
 spent.
+
+### Headless CLI sign-in (device approval)
+
+Run `og auth login`, then visit the printed OutreachGraph verification URL
+in your **own** browser and enter the short code shown in the terminal. Use
+your existing workspace session (password or CoinPay), and explicitly approve
+the workspace. The CLI and stdio MCP server share the same saved credential
+unless an explicit API token is configured. The credential expires after an
+hour, may be revoked with `og auth logout`, and only allows product/campaign
+reads and draft campaign and cadence creation. It cannot enable autopilot,
+approve sends, change credentials or operate on another workspace.

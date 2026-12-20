@@ -38,6 +38,9 @@ export const DEFAULT_THROTTLES = {
   forgotByEmail: { max: 3, windowMs: HOUR },
   /** Per IP, across accounts; the per-account lockout covers one account. */
   login: { max: 30, windowMs: 15 * 60_000 },
+  deviceStart: { max: 15, windowMs: HOUR },
+  deviceApprove: { max: 20, windowMs: HOUR },
+  devicePoll: { max: 200, windowMs: HOUR },
   /** Per user. */
   verifyResend: { max: 5, windowMs: HOUR },
   /** Per workspace: four ValueSERP credits a search. */
