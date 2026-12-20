@@ -19,7 +19,7 @@ export interface RequestActor {
    * caller was before API keys existed. A key may do what its owner may do,
    * except mint more keys — that stays with the person who signs in.
    */
-  readonly credential?: 'session' | 'api_key' | 'service';
+  readonly credential?: 'session' | 'api_key' | 'service' | 'device';
 }
 
 export interface AppEnv {

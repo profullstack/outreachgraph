@@ -81,6 +81,17 @@ import {
   userForCoinpay,
   type CoinpaySignInConfig,
 } from './coinpay-signin';
+import {
+  approveDevice,
+  deviceActor,
+  deviceMayAccess,
+  pollDevice,
+  presentedDevice,
+  revokeDevice,
+  startDevice,
+  DEVICE_CLIENT,
+  DEVICE_GRANT,
+} from './cli-device';
 import { applyCoinpayPass } from './coinpay-pass';
 import {
   INVITE_COOKIE,
@@ -814,6 +825,12 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     if (cookie) {
       const actor = await actorFromSession(options.db, cookie);
       if (actor) return { ...actor, credential: 'session' };
+    }
+
+    const device = presentedDevice(request);
+    if (device) {
+      if (!deviceMayAccess(request)) return undefined;
+      return deviceActor(options.db, device);
     }
 
     // A workspace key: `X-API-Key` or a bearer that looks like one. Scoped by
@@ -1702,6 +1719,110 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
    * refuses a form posted from another site.
    */
   api.post('/billing/checkout/form', (c) => creditCheckout.POST(c.req.raw));
+
+  // RFC 8628: the code is entered on the user's own browser after existing
+  // password or CoinPay sign-in. A device credential never becomes a session.
+  const deviceOrigin = () => new URL(options.appUrl ?? 'https://outreachgraph.com').origin;
+  const devicePage = (message: string, status: 200 | 400 | 403 = 200, form = false) => {
+    const content = form
+      ? '<form method="post" action="/api/v1/cli/device/approve"><label>Device code <input name="code" required autocomplete="off" maxlength="12"></label><p><button name="decision" value="approve">Approve</button> <button name="decision" value="deny">Deny</button></p></form>'
+      : '';
+    return new Response(
+      '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>OutreachGraph device approval</title><main><h1>OutreachGraph device approval</h1><p>' +
+        message +
+        '</p>' +
+        content +
+        '</main></html>',
+      {
+        status,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-security-policy':
+            "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+          'referrer-policy': 'no-referrer',
+        },
+      },
+    );
+  };
+  api.post('/cli/device/start', async (c) => {
+    c.header('cache-control', 'no-store');
+    await throttles.take('deviceStart', clientIp(c.req.raw));
+    const form = new URLSearchParams(await c.req.raw.text());
+    if (form.get('client_id') !== DEVICE_CLIENT) return c.json({ error: 'invalid_client' }, 400);
+    if (form.get('scope') !== 'campaigns:draft') return c.json({ error: 'invalid_scope' }, 400);
+    return c.json(await startDevice(options.db, deviceOrigin()));
+  });
+  api.get('/cli/device/approve', async (c) => {
+    const actor = await resolveActor(c.req.raw);
+    if (actor?.credential !== 'session')
+      return c.redirect('/login?next=%2Fapi%2Fv1%2Fcli%2Fdevice%2Fapprove', 302);
+    if (!canApprove(actor) || !(await isEmailVerified(options.db, actor.userId)))
+      return devicePage('A verified account with campaign permissions is required.', 403);
+    const workspace = await queryOne<{ name: string }>(
+      options.db,
+      'SELECT name FROM workspaces WHERE id = ?',
+      [actor.workspaceId],
+    );
+    const escape = (value: string) =>
+      value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    return devicePage(
+      'Enter only the code shown by your own terminal. Approve one hour of access to read products and campaigns and create draft outreach in workspace <strong>' +
+        escape(workspace?.name ?? actor.workspaceId) +
+        '</strong>. It cannot send emails, turn on autopilot, or manage credentials.',
+      200,
+      true,
+    );
+  });
+  api.post('/cli/device/approve', async (c) => {
+    if (c.req.header('origin') !== deviceOrigin())
+      return devicePage('The request origin did not match.', 403);
+    const actor = await resolveActor(c.req.raw);
+    if (actor?.credential !== 'session') return devicePage('Sign in first.', 403);
+    await throttles.take('deviceApprove', actor.userId);
+    const form = new URLSearchParams(await c.req.raw.text());
+    const decision = form.get('decision');
+    if (decision !== 'approve' && decision !== 'deny')
+      return devicePage('Choose approve or deny.', 400);
+    const changed = await approveDevice(
+      options.db,
+      actor,
+      form.get('code') ?? '',
+      decision === 'approve',
+    );
+    if (!changed)
+      return devicePage(
+        'The code is invalid, expired, already used, or your account cannot approve.',
+        400,
+      );
+    return devicePage(
+      decision === 'approve'
+        ? 'Approved. Return to the terminal. No messages have been sent.'
+        : 'Denied. The terminal was not authorized.',
+    );
+  });
+  api.post('/cli/device/token', async (c) => {
+    c.header('cache-control', 'no-store');
+    await throttles.take('devicePoll', clientIp(c.req.raw));
+    const form = new URLSearchParams(await c.req.raw.text());
+    if (form.get('client_id') !== DEVICE_CLIENT) return c.json({ error: 'invalid_client' }, 400);
+    if (form.get('grant_type') !== DEVICE_GRANT)
+      return c.json({ error: 'unsupported_grant_type' }, 400);
+    const result = await pollDevice(options.db, form.get('device_code') ?? '');
+    return 'error' in result ? c.json(result, 400) : c.json(result);
+  });
+  api.post('/cli/device/revoke', async (c) => {
+    c.header('cache-control', 'no-store');
+    const form = new URLSearchParams(await c.req.raw.text());
+    if (form.get('client_id') !== DEVICE_CLIENT) return c.json({ error: 'invalid_client' }, 400);
+    const token = form.get('token') ?? '';
+    if (/^og_device_[A-Za-z0-9_-]{43}$/.test(token)) await revokeDevice(options.db, token);
+    return c.json({});
+  });
 
   // Everything else under /api/v1 is authenticated and workspace-scoped.
   api.use('*', async (c, next) => {
@@ -2629,6 +2750,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     await requireVerifiedEmail(db, actor);
 
     const body = safeJson(await c.req.raw.text());
+    if (actor.credential === 'device' && body.autopilot === true)
+      throw ApiError.forbidden('device tokens cannot enable autopilot');
     const input = typeof body.input === 'string' ? body.input : '';
 
     // Every campaign reads a URL of its own on a schedule: the one given, else
@@ -5567,6 +5690,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     if (!canApprove(actor)) throw ApiError.forbidden('creating a cadence');
 
     const body = safeJson(await c.req.raw.text());
+    if (actor.credential === 'device' && body.status === 'active')
+      throw ApiError.forbidden('device tokens cannot activate cadences');
     const steps = Array.isArray(body.steps) ? body.steps : [];
 
     const result = await createCadence(db, {

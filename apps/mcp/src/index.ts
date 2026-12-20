@@ -16,7 +16,8 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { ApiError, configFromEnv, createClient, type ApiClient } from './client';
+import { ApiError, createClient, type ApiClient } from './client';
+import { configWithDevice } from './device-session';
 import { runTool, TOOLS, toolByName } from './tools';
 
 export function createServer(client: ApiClient): Server {
@@ -98,7 +99,7 @@ function errorResult(text: string) {
 }
 
 async function main(): Promise<void> {
-  const client = createClient(configFromEnv());
+  const client = createClient(await configWithDevice());
   const server = createServer(client);
   await server.connect(new StdioServerTransport());
 }

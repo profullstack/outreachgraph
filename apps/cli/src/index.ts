@@ -11,7 +11,8 @@
  * most likely to be used daily by exactly the people it sells to.
  */
 
-import { ApiError, configFromEnv, createClient } from '@outreachgraph/mcp/src/client';
+import { ApiError, createClient } from '@outreachgraph/mcp/src/client';
+import { configWithDevice, deviceAuthCommand } from '@outreachgraph/mcp/src/device-session';
 import { commandByName, usage } from './commands';
 import pkg from '../package.json' with { type: 'json' };
 
@@ -65,7 +66,18 @@ export async function run(argv: readonly string[]): Promise<{ output: string; co
   }
 
   if (!command || command === 'help' || flags.help === true) {
-    return { output: usage(), code: 0 };
+    return {
+      output: usage() + '\n  og auth login|status|logout   Approve draft-only device access',
+      code: 0,
+    };
+  }
+
+  if (command === 'auth') {
+    try {
+      return { output: await deviceAuthCommand(args[0]), code: 0 };
+    } catch (error) {
+      return { output: explain(error), code: 1 };
+    }
   }
 
   const found = commandByName(command);
@@ -74,7 +86,7 @@ export async function run(argv: readonly string[]): Promise<{ output: string; co
   }
 
   try {
-    const client = createClient(configFromEnv());
+    const client = createClient(await configWithDevice());
     const output = await found.run({ client, args, flags: flags as never });
     return { output, code: 0 };
   } catch (error) {
