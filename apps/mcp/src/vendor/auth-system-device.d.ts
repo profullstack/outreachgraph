@@ -9,7 +9,23 @@ export interface DeviceSession {
   revocation_endpoint?: string;
   scope?: string;
 }
+export interface PendingDevice {
+  deadline: number;
+  grant: {
+    device_code: string;
+    user_code: string;
+    verification_uri: string;
+    expires_in: number;
+    interval?: number;
+  };
+}
 export function deviceLogin(options: {
+  resume?: PendingDevice;
+  checkpoint?: (pending: PendingDevice) => Promise<void>;
+  startOnly?: boolean;
+  sleep?: (milliseconds: number) => Promise<void>;
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  now?: () => number;
   issuer: string;
   clientId: string;
   scope: string;
@@ -18,4 +34,4 @@ export function deviceLogin(options: {
   revocationEndpoint: string;
   store: { save: (session: DeviceSession) => Promise<void> };
   prompt: (approval: { userCode: string; verificationUri: string; expiresIn: number }) => void;
-}): Promise<DeviceSession>;
+}): Promise<DeviceSession | undefined>;

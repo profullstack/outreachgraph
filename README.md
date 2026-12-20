@@ -427,3 +427,13 @@ unless an explicit API token is configured. The credential expires after an
 hour, may be revoked with `og auth logout`, and only allows product/campaign
 reads and draft campaign and cadence creation. It cannot enable autopilot,
 approve sends, change credentials or operate on another workspace.
+
+For separate turns in a terminal or assistant, run `og auth start` once. It
+saves a private pending request before displaying the code and exits. After
+browser approval, run `og auth resume` on the same machine with the same
+configuration directory. Resume never generates a new code. A repeated
+start displays the same unexpired code. An interrupted `og auth login`
+can also be resumed. Use `og auth status` to distinguish a pending
+request from a saved session. Browser approval alone does not confirm
+that the CLI received a credential. The pending request expires in ten
+minutes and `og auth logout` removes it locally. Keep both files private.

@@ -34,6 +34,7 @@ async function request(fetchImpl, url, body, signal) {
 export async function deviceLogin({
   issuer, clientId, scope, deviceAuthorizationEndpoint, tokenEndpoint,
   revocationEndpoint, store, prompt, signal, fetch: fetchImpl = fetch,
+  resume, checkpoint, startOnly = false,
   sleep = (ms, sig) => delay(ms, undefined, { signal: sig }), now = Date.now,
 }) {
   const base = new URL(issuer);
@@ -45,7 +46,8 @@ export async function deviceLogin({
   const tokenUrl = endpoint(tokenEndpoint, base);
   const revokeUrl = revocationEndpoint ? endpoint(revocationEndpoint, base) : undefined;
   signal?.throwIfAborted();
-  const started = await request(fetchImpl, startUrl, {
+  const requestedAt = now();
+  const started = resume ? { status: 200, data: resume.grant } : await request(fetchImpl, startUrl, {
     client_id: clientId, ...(scope ? { scope } : {}),
   }, signal);
   const grant = started.data;
@@ -60,18 +62,37 @@ export async function deviceLogin({
   }
   const verificationUri = endpoint(grant.verification_uri, base);
   let interval = grant.interval ?? 5;
-  const deadline = now() + grant.expires_in * 1000;
+  const deadline = resume ? resume.deadline : requestedAt + grant.expires_in * 1000;
+  if (!Number.isFinite(deadline) || deadline <= now() || deadline > requestedAt + grant.expires_in * 1000)
+    throw error('expired_token');
+  if (!resume && checkpoint) await checkpoint({ grant, deadline });
   signal?.throwIfAborted();
-  await prompt({ userCode: grant.user_code, verificationUri, expiresIn: grant.expires_in });
+  await prompt({ userCode: grant.user_code, verificationUri, expiresIn: Math.floor((deadline - now()) / 1000) });
+  if (startOnly) return;
+  let backoff = 0;
   while (now() < deadline) {
-    const wait = interval * 1000;
+    const wait = Math.max(interval, backoff) * 1000;
     if (now() + wait >= deadline) break;
     await sleep(wait, signal);
     signal?.throwIfAborted();
     if (now() >= deadline) break;
-    const { status, data } = await request(fetchImpl, tokenUrl, {
-      grant_type: DEVICE_GRANT, client_id: clientId, device_code: grant.device_code,
-    }, signal);
+    let result;
+    try {
+      result = await request(fetchImpl, tokenUrl, {
+        grant_type: DEVICE_GRANT, client_id: clientId, device_code: grant.device_code,
+      }, signal);
+    } catch {
+      signal?.throwIfAborted();
+      // Retry only polling. Never generate another code on a connection failure.
+      backoff = Math.min(60, Math.max(interval, backoff) * 2);
+      continue;
+    }
+    const { status, data } = result;
+    if (status === 429 || status === 408 || status >= 500) {
+      backoff = Math.min(60, Math.max(interval, backoff) * 2);
+      continue;
+    }
+    backoff = 0;
     signal?.throwIfAborted();
     if (status === 200 && typeof data.access_token === 'string' && data.access_token &&
         typeof data.token_type === 'string' && data.token_type.toLowerCase() === 'bearer') {
@@ -93,7 +114,7 @@ export async function deviceLogin({
       interval += 5;
       continue;
     }
-    if (status === 400 && ['access_denied', 'expired_token'].includes(data.error)) throw error(data.error);
+    if (status === 400 && ['access_denied', 'expired_token', 'invalid_grant'].includes(data.error)) throw error(data.error);
     throw error('device_token_failed');
   }
   throw error('expired_token');
