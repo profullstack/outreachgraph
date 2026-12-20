@@ -701,6 +701,7 @@ export interface SettingsView {
   /** Where tracked links would point if switched on. */
   readonly effectiveTrackingOrigin: string | null;
   readonly lastDigestSentOn: string | null;
+  readonly notificationMailerConfigured?: boolean;
 }
 
 export async function fetchSettings(): Promise<SettingsView> {

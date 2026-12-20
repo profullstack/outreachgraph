@@ -5879,6 +5879,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
       // an unset origin falls back to the service's own APP_URL.
       effectiveTrackingOrigin: cap?.tracking_origin ?? options.appUrl ?? null,
       lastDigestSentOn: settings.last_digest_sent_on,
+      notificationMailerConfigured: Boolean(options.mailer),
     });
   });
 

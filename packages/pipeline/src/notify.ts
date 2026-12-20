@@ -19,14 +19,15 @@
  * a crash mid-loop cannot produce a second copy.
  */
 
+import type { TextModel } from '@outreachgraph/ai';
 import { INTERNAL_ACTION_KINDS, newId } from '@outreachgraph/domain';
 import { now, queryAll, queryOne, type Client } from '@outreachgraph/db';
 import { heldSummary, type HoldLedger } from './autopilot';
+import { campaignSummary, loadCampaignDigest } from './campaign-digest';
 import {
   dailyDigestEmail,
   leadAlertEmail,
   type DailyDigest,
-  type DigestLead,
   type LeadAlert,
   type Mailer,
 } from '@outreachgraph/email';
@@ -37,6 +38,8 @@ export interface NotifyDeps {
   /** Absolute base for links in the mail. */
   readonly appUrl: string;
   readonly now?: Date;
+  /** Optional c0mpute-only model for ranking anonymous campaign observations. */
+  readonly digestModel?: TextModel;
   /** Where autopilot remembers what it is holding. Defaults to the process-wide one. */
   readonly holdLedger?: HoldLedger;
 }
@@ -290,8 +293,6 @@ export async function sendDailyDigest(deps: NotifyDeps, workspaceId: string): Pr
   const to = await notifyAddress(deps.db, workspaceId, settings);
   if (!to || !deps.mailer) return false;
 
-  if (!(await claim(deps.db, workspaceId, 'daily_digest', today, to))) return false;
-
   // The last 24 hours, not "since midnight UTC". The digest goes out at its
   // hour (13:00 by default), so a midnight window only ever saw the morning:
   // a day that sent 64 reported 3, and everything sent after the digest hour
@@ -305,94 +306,39 @@ export async function sendDailyDigest(deps: NotifyDeps, workspaceId: string): Pr
 
   const internal = INTERNAL_ACTION_KINDS.map(() => '?').join(', ');
 
-  const [crawled, found, sent, awaiting, queue, manual, leads] = await Promise.all([
-    countOne(
-      deps.db,
-      `SELECT COUNT(*) AS n FROM jobs
-        WHERE workspace_id = ? AND kind = 'crawl_site' AND status = 'done'
-          AND finished_at >= ?`,
-      [workspaceId, since],
-    ),
-    countOne(
-      deps.db,
-      `SELECT COUNT(DISTINCT person_id) AS n FROM lead_stage_events
-        WHERE workspace_id = ? AND to_status = 'discovered' AND occurred_at >= ?`,
-      [workspaceId, since],
-    ),
-    countOne(
-      deps.db,
-      `SELECT COUNT(*) AS n FROM actions
-        WHERE workspace_id = ? AND status = 'completed' AND executed_at >= ?`,
-      [workspaceId, since],
-    ),
-    countOne(
-      deps.db,
-      `SELECT COUNT(*) AS n FROM recommendations
-        WHERE workspace_id = ? AND status = 'pending'`,
-      [workspaceId],
-    ),
-    // What autopilot will send on its own: email cards in a campaign that
-    // opted in. The only network the matrix lets a machine act on.
+  const [activity, queue, manual] = await Promise.all([
+    loadCampaignDigest(deps.db, workspaceId, since, at.toISOString()),
+    // What autopilot will send on its own: email cards in a campaign that opted in.
     countOne(
       deps.db,
       `SELECT COUNT(*) AS n FROM recommendations r
-         JOIN campaigns c ON c.id = r.campaign_id
+         JOIN campaigns c ON c.id = r.campaign_id AND c.workspace_id = r.workspace_id
         WHERE r.workspace_id = ? AND r.status = 'pending'
           AND r.action = 'send_email' AND r.network = 'email'
           AND c.approval_mode = 'trusted_automation' AND c.status != 'archived'`,
       [workspaceId],
     ),
-    // What only a human can do: everything outbound that is not the above.
-    // Research cards are internal and clear themselves, so they are neither.
+    // What only a human can do: research cards are internal, rather than outreach.
     queryAll<{ network: string; n: number }>(
       deps.db,
       `SELECT r.network, COUNT(*) AS n FROM recommendations r
-         JOIN campaigns c ON c.id = r.campaign_id
+         JOIN campaigns c ON c.id = r.campaign_id AND c.workspace_id = r.workspace_id
         WHERE r.workspace_id = ? AND r.status = 'pending'
           AND r.action NOT IN (${internal})
           AND NOT (r.action = 'send_email' AND r.network = 'email'
                    AND c.approval_mode = 'trusted_automation' AND c.status != 'archived')
-        GROUP BY r.network
-        ORDER BY n DESC`,
+        GROUP BY r.network ORDER BY n DESC`,
       [workspaceId, ...INTERNAL_ACTION_KINDS],
     ),
-    queryAll<{
-      person_id: string;
-      display_name: string;
-      current_title: string | null;
-      company_name: string | null;
-      opportunity: number | null;
-      avatar_url: string | null;
-      sent_today: number;
-    }>(
-      deps.db,
-      `SELECT p.id AS person_id, p.display_name, p.current_title, p.avatar_url,
-              co.name AS company_name, s.opportunity,
-              (SELECT COUNT(*) FROM actions a
-                WHERE a.person_id = p.id AND a.workspace_id = e.workspace_id
-                  AND a.status = 'completed' AND a.executed_at >= ?) AS sent_today
-         FROM (SELECT DISTINCT person_id, workspace_id, campaign_id
-                 FROM lead_stage_events
-                WHERE workspace_id = ? AND occurred_at >= ?) e
-         JOIN people p ON p.id = e.person_id
-         LEFT JOIN companies co ON co.id = p.current_company_id
-         LEFT JOIN scores s ON s.person_id = e.person_id AND s.campaign_id = e.campaign_id
-        WHERE p.status = 'active'
-        ORDER BY COALESCE(s.opportunity, 0) DESC
-        LIMIT 15`,
-      [since, workspaceId, since],
-    ),
   ]);
-
-  const digestLeads: DigestLead[] = leads.map((lead) => ({
-    personName: lead.display_name,
-    personId: lead.person_id,
-    ...(lead.current_title ? { title: lead.current_title } : {}),
-    ...(lead.company_name ? { companyName: lead.company_name } : {}),
-    ...(lead.opportunity !== null ? { opportunity: Math.round(lead.opportunity) } : {}),
-    ...(lead.avatar_url ? { avatarUrl: lead.avatar_url } : {}),
-    ...(lead.sent_today > 0 ? { sentTo: 'sent' } : {}),
-  }));
+  const { campaigns, replies } = activity;
+  const summary = await campaignSummary(campaigns, deps.digestModel);
+  const found = campaigns.reduce((count, campaign) => count + campaign.peopleFound, 0);
+  const sent = campaigns.reduce((count, campaign) => count + campaign.messagesSent, 0);
+  const repliesReceived = campaigns.reduce(
+    (count, campaign) => count + campaign.repliesReceived,
+    0,
+  );
 
   // Why the queue is not moving, from the sweep's own memory of what it held
   // on its last pass. The question a digest that says "6 sent" has to answer
@@ -409,17 +355,26 @@ export async function sendDailyDigest(deps: NotifyDeps, workspaceId: string): Pr
   const digest: DailyDigest = {
     date: today,
     ...(workspace?.name ? { workspaceName: workspace.name } : {}),
-    sitesCrawled: crawled,
+    sitesCrawled: 0,
     peopleFound: found,
     messagesSent: sent,
-    awaitingApproval: awaiting,
+    awaitingApproval: queue + manualTotal,
+    repliesReceived,
+    campaigns,
+    replies,
+    summary,
     ...(queue > 0 || heldCount > 0
       ? { autopilotQueue: { total: queue, held: Math.min(heldCount, queue) } }
       : {}),
     ...(manualTotal > 0 ? { needsYou: { total: manualTotal, byNetwork } } : {}),
-    leads: digestLeads,
+    leads: [],
     ...(notes.length > 0 ? { notes } : {}),
   };
+
+  // Only claim once all database reads and the optional AI summary have
+  // succeeded. Previously, an error in gathering could leave today's claim
+  // permanently stranded and silently suppress every subsequent retry.
+  if (!(await claim(deps.db, workspaceId, 'daily_digest', today, to))) return false;
 
   try {
     await deps.mailer.send(dailyDigestEmail(to, digest, deps.appUrl));

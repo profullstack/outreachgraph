@@ -164,11 +164,21 @@ export function SettingsForm({ initial }: { initial: SettingsView }) {
           <span>
             <span className="font-medium">Send a daily summary</span>
             <span className="text-ink-muted block text-[13px] leading-relaxed">
-              What ran, what was found, what went out. Sent even on a quiet day, so silence always
-              means something is wrong.
+              New replies, sends, discoveries, approvals and next steps by campaign. Sent even on a
+              quiet day.
             </span>
           </span>
         </label>
+
+        <div className="mt-2 text-xs text-ink-muted" role="status">
+          {form.notificationMailerConfigured === false
+            ? 'Notification mail is not configured on the server.'
+            : !form.notifyEmail && !form.effectiveNotifyEmail
+              ? 'No verified notification recipient. Verify your account email or set a notification address.'
+              : form.lastDigestSentOn
+                ? `Last daily summary sent: ${form.lastDigestSentOn} (UTC).`
+                : 'No daily summary has been sent yet.'}
+        </div>
 
         <label htmlFor="hour" className="text-ink-muted mt-4 block text-xs">
           Digest hour (UTC)

@@ -344,6 +344,10 @@ const chain = buildChain();
 // rule asks. Background jobs keep the patient chain above.
 c0mputeTimeoutMs = Number(process.env.C0MPUTE_INTERACTIVE_TIMEOUT_MS ?? 100_000);
 const interactiveChain = buildChain();
+// Daily reporting should not wait for an expensive fallback or a slow peer.
+// Only anonymous aggregate campaign counts are sent to this model.
+c0mputeTimeoutMs = 20_000;
+const digestModel = builders.c0mpute?.()?.model;
 c0mputeTimeoutMs = undefined;
 const interactiveModel =
   interactiveChain.length > 0
@@ -2123,7 +2127,7 @@ async function tick(): Promise<void> {
 
     try {
       const digested = await sendDailyDigest(
-        { db, ...(mailer ? { mailer } : {}), appUrl },
+        { db, ...(mailer ? { mailer } : {}), ...(digestModel ? { digestModel } : {}), appUrl },
         workspace.id,
       );
       if (digested) console.log(`sent the daily digest for ${workspace.id}`);
