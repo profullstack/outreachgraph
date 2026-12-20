@@ -65,7 +65,9 @@ test('device flow requires same-origin browser approval; tokens are one-use and 
       )
     ).status,
   ).toBe(403);
-  expect((await approve()).status).toBe(200);
+  const approved = await approve();
+  expect(approved.status).toBe(200);
+  expect(await approved.text()).toContain('og auth resume');
   expect((await approve()).status).toBe(400);
   await ready();
   const response = await poll();

@@ -67,7 +67,8 @@ export async function run(argv: readonly string[]): Promise<{ output: string; co
 
   if (!command || command === 'help' || flags.help === true) {
     return {
-      output: usage() + '\n  og auth login|status|logout   Approve draft-only device access',
+      output:
+        usage() + '\n  og auth login|start|resume|status|logout   Approve draft-only device access',
       code: 0,
     };
   }

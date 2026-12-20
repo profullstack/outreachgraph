@@ -1775,7 +1775,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
       );
     return devicePage(
       decision === 'approve'
-        ? 'Approved. Return to the terminal. No messages have been sent.'
+        ? 'Approved. Return to the app or terminal to confirm it connected. If the CLI stopped, run og auth resume on the same device. No messages have been sent.'
         : 'Denied. The terminal was not authorized.',
     );
   });
