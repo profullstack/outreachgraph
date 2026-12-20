@@ -92,6 +92,7 @@ import {
   DEVICE_CLIENT,
   DEVICE_GRANT,
 } from './cli-device';
+import { devicePage } from './cli-device-page';
 import { applyCoinpayPass } from './coinpay-pass';
 import {
   INVITE_COOKIE,
@@ -1723,28 +1724,6 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   // RFC 8628: the code is entered on the user's own browser after existing
   // password or CoinPay sign-in. A device credential never becomes a session.
   const deviceOrigin = () => new URL(options.appUrl ?? 'https://outreachgraph.com').origin;
-  const devicePage = (message: string, status: 200 | 400 | 403 = 200, form = false) => {
-    const content = form
-      ? '<form method="post" action="/api/v1/cli/device/approve"><label>Device code <input name="code" required autocomplete="off" maxlength="12"></label><p><button name="decision" value="approve">Approve</button> <button name="decision" value="deny">Deny</button></p></form>'
-      : '';
-    return new Response(
-      '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>OutreachGraph device approval</title><main><h1>OutreachGraph device approval</h1><p>' +
-        message +
-        '</p>' +
-        content +
-        '</main></html>',
-      {
-        status,
-        headers: {
-          'content-type': 'text/html; charset=utf-8',
-          'cache-control': 'no-store',
-          'content-security-policy':
-            "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-          'referrer-policy': 'no-referrer',
-        },
-      },
-    );
-  };
   api.post('/cli/device/start', async (c) => {
     c.header('cache-control', 'no-store');
     await throttles.take('deviceStart', clientIp(c.req.raw));
@@ -1764,23 +1743,18 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
       'SELECT name FROM workspaces WHERE id = ?',
       [actor.workspaceId],
     );
-    const escape = (value: string) =>
-      value
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
     return devicePage(
-      'Enter only the code shown by your own terminal. Approve one hour of access to read products and campaigns and create draft outreach in workspace <strong>' +
-        escape(workspace?.name ?? actor.workspaceId) +
-        '</strong>. It cannot send emails, turn on autopilot, or manage credentials.',
+      'Enter only the code shown by your own terminal.',
       200,
-      true,
+      workspace?.name ?? actor.workspaceId,
     );
   });
   api.post('/cli/device/approve', async (c) => {
     if (c.req.header('origin') !== deviceOrigin())
-      return devicePage('The request origin did not match.', 403);
+      return devicePage(
+        'This request did not come from the OutreachGraph approval page. Open it again to retry.',
+        403,
+      );
     const actor = await resolveActor(c.req.raw);
     if (actor?.credential !== 'session') return devicePage('Sign in first.', 403);
     await throttles.take('deviceApprove', actor.userId);
