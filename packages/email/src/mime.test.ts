@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { failedRecipientFromSource, plainTextFromSource } from './mime';
+import { failedRecipientFromSource, plainTextFromSource, isDelayNotice } from './mime';
 
 describe('plainTextFromSource', () => {
   test('a plain message', () => {
@@ -61,5 +61,28 @@ describe('failedRecipientFromSource', () => {
 
   test('nothing to find', () => {
     expect(failedRecipientFromSource('Subject: hi\n\nhello')).toBeUndefined();
+  });
+});
+
+describe('isDelayNotice', () => {
+  const report = (action: string) =>
+    ['Reporting-MTA: dns; mx.example', '', 'Final-Recipient: rfc822; jo@acme.com', `Action: ${action}`, 'Status: 4.4.1'].join('\r\n');
+
+  test('a report whose action is delayed is a notice, not a bounce', () => {
+    expect(isDelayNotice('Delivery Status Notification (Delayed)', report('delayed'))).toBe(true);
+    expect(isDelayNotice(undefined, report('delayed'))).toBe(true);
+  });
+
+  test('a failure is never a delay, whatever the subject says', () => {
+    expect(isDelayNotice('Delivery Status Notification (Failure)', report('failed'))).toBe(false);
+    expect(isDelayNotice('Delivery Status Notification (Delayed)', report('failed'))).toBe(false);
+    expect(isDelayNotice('Undeliverable: hello', '')).toBe(false);
+  });
+
+  test('falls back to the subject when the report has no action line', () => {
+    expect(isDelayNotice('Delivery Status Notification (Delayed)', '')).toBe(true);
+    expect(isDelayNotice('Warning: message still undelivered after 4 hours', '')).toBe(true);
+    expect(isDelayNotice('Delayed Mail (still being retried)', '')).toBe(true);
+    expect(isDelayNotice('Re: sorry for the delay', '')).toBe(false);
   });
 });

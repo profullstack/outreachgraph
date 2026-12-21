@@ -45,6 +45,26 @@ export function failedRecipientFromSource(source: string): string | undefined {
   return match?.[1]?.trim().toLowerCase();
 }
 
+/**
+ * A delivery report that says "not delivered yet, still trying" rather than
+ * "failed". It has the same sender, content type and `Final-Recipient` line as
+ * a bounce, so it has to be told apart by what it reports: RFC 3464's
+ * `Action: delayed`, or a subject that says so when the report has no such
+ * part. Counting these as bounces stopped two healthy mailboxes in December
+ * 2026 for "3 bounces" that were three retry warnings.
+ */
+export function isDelayNotice(subject: string | undefined, source: string): boolean {
+  if (/^action:\s*failed\b/im.test(source)) return false;
+  if (/^action:\s*delayed\b/im.test(source)) return true;
+  const line = subject ?? '';
+  return (
+    /\((?:delay(?:ed)?|warning)\)/i.test(line) ||
+    /\bdelay(?:ed)?\b.*\b(?:mail|delivery|message)\b/i.test(line) ||
+    /\b(?:mail|delivery|message)\b.*\bdelay(?:ed)?\b/i.test(line) ||
+    /^\s*warning:\s*(?:message|could not send)/i.test(line)
+  );
+}
+
 function splitPart(raw: string): Part {
   const normalised = raw.replace(/\r\n/g, '\n');
   const index = normalised.indexOf('\n\n');

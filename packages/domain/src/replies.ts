@@ -184,7 +184,10 @@ export function classifyReplyByRules(input: ReplyRuleInput): ReplyClassification
   }
   // Only their new text: a person quoting an old failure notice back at us is
   // still a person, and calling them a bounce would stop us hearing them.
-  if (BOUNCE_PHRASES.some((pattern) => pattern.test(fresh)) && /deliver/i.test(fresh)) {
+  // A report whose action is "delayed" has every mark of a bounce except the
+  // failure: the server is still trying, so nothing has bounced yet.
+  const stillTrying = /^action:\s*delayed\b/im.test(fresh) && !/^action:\s*failed\b/im.test(fresh);
+  if (!stillTrying && BOUNCE_PHRASES.some((pattern) => pattern.test(fresh)) && /deliver/i.test(fresh)) {
     return rule('bounce', 'the body carries a delivery status notice');
   }
 
