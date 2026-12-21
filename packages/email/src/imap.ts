@@ -15,7 +15,7 @@
  */
 
 import { ImapFlow } from 'imapflow';
-import { failedRecipientFromSource, plainTextFromSource } from './mime';
+import { failedRecipientFromSource, isDelayNotice, plainTextFromSource } from './mime';
 
 export interface ImapCredentials {
   readonly host: string;
@@ -215,7 +215,10 @@ export class ImapReader implements MailReader {
           );
 
           const source = message.source ? message.source.toString('utf8') : '';
-          const automated = classifyAutomated(address, headers);
+          const kind = classifyAutomated(address, headers);
+          // A "still trying" report is a notice, not a failure: nothing bounced.
+          const automated =
+            kind === 'bounce' && isDelayNotice(message.envelope?.subject, source) ? 'bulk' : kind;
           const bodyText = source ? plainTextFromSource(source) : '';
           const failedRecipient =
             automated === 'bounce' && source ? failedRecipientFromSource(source) : undefined;
