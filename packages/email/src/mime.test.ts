@@ -66,7 +66,13 @@ describe('failedRecipientFromSource', () => {
 
 describe('isDelayNotice', () => {
   const report = (action: string) =>
-    ['Reporting-MTA: dns; mx.example', '', 'Final-Recipient: rfc822; jo@acme.com', `Action: ${action}`, 'Status: 4.4.1'].join('\r\n');
+    [
+      'Reporting-MTA: dns; mx.example',
+      '',
+      'Final-Recipient: rfc822; jo@acme.com',
+      `Action: ${action}`,
+      'Status: 4.4.1',
+    ].join('\r\n');
 
   test('a report whose action is delayed is a notice, not a bounce', () => {
     expect(isDelayNotice('Delivery Status Notification (Delayed)', report('delayed'))).toBe(true);
