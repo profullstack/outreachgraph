@@ -12,7 +12,7 @@
     },
     "apps/api": {
       "name": "@outreachgraph/api",
-      "version": "0.33.0",
+      "version": "0.36.0",
       "dependencies": {
         "@logicsrc/openaccess": "^0.3.1",
         "@outreachgraph/ai": "workspace:*",
@@ -43,7 +43,7 @@
     },
     "apps/cli": {
       "name": "@profullstack/outreachgraph",
-      "version": "0.33.0",
+      "version": "0.36.0",
       "bin": {
         "og": "./dist/og.js",
       },
@@ -54,7 +54,7 @@
     },
     "apps/mcp": {
       "name": "@outreachgraph/mcp",
-      "version": "0.33.0",
+      "version": "0.36.0",
       "bin": {
         "outreachgraph-mcp": "./src/index.ts",
       },
@@ -65,7 +65,7 @@
     },
     "apps/server": {
       "name": "@outreachgraph/server",
-      "version": "0.33.0",
+      "version": "0.36.0",
       "dependencies": {
         "@outreachgraph/ai": "workspace:*",
         "@outreachgraph/contracts": "workspace:*",
@@ -148,7 +148,7 @@
       "name": "@outreachgraph/email",
       "version": "0.4.0",
       "dependencies": {
-        "@profullstack/email-queue": "^0.2.1",
+        "@profullstack/email-queue": "^0.2.2",
         "imapflow": "^2.9.1",
         "nodemailer": "^10.2.1",
       },
@@ -443,7 +443,7 @@
 
     "@profullstack/cross-promo": ["@profullstack/cross-promo@0.2.0", "", { "bin": { "cross-promo": "bin/cross-promo.js" } }, "sha512-+9o0utY0e10bhuwZ6bZp5wnsgnINBgwluMOkO5lDNfiMYrhLzUgeqQLdrmOuCxl4KysOBF14QIYNwZbPlNxa2w=="],
 
-    "@profullstack/email-queue": ["@profullstack/email-queue@0.2.1", "", { "dependencies": { "bullmq": "^5.58.0", "ioredis": "^5.4.0", "nodemailer": "^10.3.1" } }, "sha512-2rb95Tlhoa2RTzqTYmgV5+OHJxtevxeMVKsUZS5vmYmeuCyClVin0r3Gwgydfh4mPK7Zg6pYvYSm18xHhObBKQ=="],
+    "@profullstack/email-queue": ["@profullstack/email-queue@0.2.2", "", { "dependencies": { "bullmq": "^5.58.0", "ioredis": "^5.4.0", "nodemailer": "^10.3.1" } }, "sha512-YG3xwFQDCfXTB7i9DX0yY6ZLuiKY6gNuOHEl4O+s/tg4qpjN2DmeZ1gbggLvQCcbqUQyH/B6YlQQ2WNIqX8Dxw=="],
 
     "@profullstack/footer": ["@profullstack/footer@0.4.0", "", { "peerDependencies": { "react": ">=18" }, "optionalPeers": ["react"], "bin": { "profullstack-footer": "bin/profullstack-footer.js" } }, "sha512-EJZnMUQmWDi9Gzx6BAjogloeaPFFSSCHtHJuC9dsXiOz8M87hfn6Z+Zx9AMYWk8s6xemPrPlkXKGB3PZugkcEA=="],
 
