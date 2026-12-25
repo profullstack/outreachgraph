@@ -50,6 +50,7 @@ import {
   type QueuedMessage,
   type SmtpTransportOptions,
 } from '@profullstack/email-queue';
+import { isFreemailDomain } from '@outreachgraph/domain';
 import { MailerError, type SendResult } from './mailer';
 import {
   MONTHLY_OUTREACH_BUDGET_CODE,
@@ -76,6 +77,12 @@ export function mailboxSender(mailbox: Pick<QueueMailbox, 'username'>): string {
 
 /** Cold outreach to one recipient domain, per mailbox, per 24 hours. */
 export const DEFAULT_RECIPIENT_DOMAIN_CAP = 3;
+
+/**
+ * The same cap for consumer providers (gmail.com, outlook.com...), per mailbox.
+ * Three people at one company is a crowd; three people on Gmail are strangers.
+ */
+export const DEFAULT_FREEMAIL_DOMAIN_CAP = 20;
 
 /** How long `deliver()` waits for the worker before reporting the send as pending. */
 const DEFAULT_WAIT_MS = 120_000;
@@ -112,6 +119,8 @@ export interface OutreachEmailQueueConfig {
   /** Profullstack, Inc.'s postal address. Unset, every marketing send is refused. */
   readonly postalAddress?: string | undefined;
   readonly maxRecipientDomainPer24Hours?: number;
+  /** The cap for consumer providers such as gmail.com; the domain cap when unset. */
+  readonly maxFreemailDomainPer24Hours?: number;
   /** Extra From addresses that may never send (EMAIL_QUEUE_BLOCKED_SENDERS is also read). */
   readonly blockedSenders?: readonly string[];
   readonly waitTimeoutMs?: number;
@@ -257,8 +266,11 @@ export class OutreachEmailQueue {
   }
 
   /** The options every call into the package shares, for one tenant. */
-  options(tenantId?: string, sender?: string): EmailQueueOptions {
+  options(tenantId?: string, sender?: string, recipient?: string): EmailQueueOptions {
     const blocked = this.#config.blockedSenders ?? [];
+    const domainCap = this.#config.maxRecipientDomainPer24Hours ?? DEFAULT_RECIPIENT_DOMAIN_CAP;
+    const domain = recipient?.split('@').pop()?.toLowerCase() ?? '';
+    const freemailCap = this.#config.maxFreemailDomainPer24Hours ?? domainCap;
     return {
       redisUrl: this.#config.redisUrl,
       encryptionKey: this.#config.encryptionKey,
@@ -270,8 +282,9 @@ export class OutreachEmailQueue {
       ...(sender ? { authorizedSenders: [sender] } : {}),
       ...(blocked.length ? { blockedSenders: [...blocked] } : {}),
       ...(this.postalAddress ? { postalAddress: this.postalAddress } : {}),
-      maxRecipientDomainPer24Hours:
-        this.#config.maxRecipientDomainPer24Hours ?? DEFAULT_RECIPIENT_DOMAIN_CAP,
+      maxRecipientDomainPer24Hours: isFreemailDomain(domain)
+        ? Math.max(freemailCap, domainCap)
+        : domainCap,
     };
   }
 
@@ -398,7 +411,7 @@ export class OutreachEmailQueue {
     const recipient = normalizeRecipient(
       typeof message.to === 'string' ? message.to : (message.to[0] ?? ''),
     );
-    const queueOptions = this.options(options.tenantId, sender);
+    const queueOptions = this.options(options.tenantId, sender, recipient);
 
     // The audit key is scoped to the workspace, while BullMQ's id includes
     // the route. Consult the audit even if the old route produces another id.
@@ -664,6 +677,7 @@ export async function startOutreachEmailQueue(input: {
   }
 
   const cap = Number(env.OUTREACH_MAX_PER_RECIPIENT_DOMAIN_PER_DAY);
+  const freemailCap = Number(env.OUTREACH_MAX_PER_FREEMAIL_DOMAIN_PER_DAY);
   const queue = new OutreachEmailQueue({
     redisUrl: env.EMAIL_QUEUE_REDIS_URL!.trim(),
     encryptionKey: env.EMAIL_QUEUE_ENCRYPTION_KEY!,
@@ -671,12 +685,15 @@ export async function startOutreachEmailQueue(input: {
     ...(postalAddress ? { postalAddress } : {}),
     maxRecipientDomainPer24Hours:
       Number.isInteger(cap) && cap > 0 ? cap : DEFAULT_RECIPIENT_DOMAIN_CAP,
+    maxFreemailDomainPer24Hours:
+      Number.isInteger(freemailCap) && freemailCap > 0 ? freemailCap : DEFAULT_FREEMAIL_DOMAIN_CAP,
   });
   for (const warning of warnings) log(`email-queue: ${warning}`);
   log(
     `email-queue: on (each mailbox sends only as its own login; ` +
       `${OUTREACH_MONTHLY_EMAIL_LIMIT}/UTC month; ` +
-      `${queue.options().maxRecipientDomainPer24Hours}/recipient domain/day)`,
+      `${queue.options().maxRecipientDomainPer24Hours}/recipient domain/day, ` +
+      `${queue.options(undefined, undefined, 'x@gmail.com').maxRecipientDomainPer24Hours}/consumer mail domain/day)`,
   );
   configureOutreachEmailQueue(queue);
   return { queue, problems: [], warnings };
