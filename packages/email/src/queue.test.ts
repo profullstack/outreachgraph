@@ -377,3 +377,19 @@ describe.skipIf(!REDIS_URL)('outreach email queue (Redis)', () => {
     expect(error.code).toBe('QUOTA_EXHAUSTED');
   });
 });
+
+test('consumer mail domains get their own cap; companies keep the tight one', () => {
+  const queue = new OutreachEmailQueue({
+    redisUrl: 'redis://127.0.0.1:1',
+    encryptionKey: KEY,
+    auditStore: new MemoryEmailAuditStore(),
+    maxRecipientDomainPer24Hours: 3,
+    maxFreemailDomainPer24Hours: 20,
+  });
+  const cap = (to?: string) =>
+    queue.options('ws', 'knox@profullstack.com', to).maxRecipientDomainPer24Hours;
+  expect(cap('someone@gmail.com')).toBe(20);
+  expect(cap('someone@Outlook.com')).toBe(20);
+  expect(cap('someone@acme.test')).toBe(3);
+  expect(cap()).toBe(3);
+});
