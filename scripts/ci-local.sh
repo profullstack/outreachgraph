@@ -7,14 +7,20 @@
 # request's checks are red without anything having been tested. This runs the same
 # steps here and gh-local-gate posts the result on the head commit.
 #
-# Needs bun and docker (a throwaway Postgres 17 on 127.0.0.1:$CI_PG_PORT, default 55440).
+# Needs bun and docker (a throwaway Postgres 17 on a free local port).
 # The `image` job (docker build + boot) is not part of this script.
 set -eu
 cd "$(dirname "$0")/.."
 
 name="og-ci-pg-$$"
-port="${CI_PG_PORT:-55440}"
-docker run -d --rm --name "$name" -e POSTGRES_PASSWORD=ci -p "127.0.0.1:${port}:5432" postgres:17-alpine >/dev/null
+# Docker picks a free host port: a fixed one was already taken on a busy box.
+docker run -d --rm --name "$name" -e POSTGRES_PASSWORD=ci -p "127.0.0.1::5432" postgres:17-alpine >/dev/null
+port="$(docker port "$name" 5432/tcp | head -n 1 | sed 's/.*://')"
+if [ -z "$port" ]; then
+  echo "ci-local: could not read the Postgres port" >&2
+  docker stop "$name" >/dev/null 2>&1 || true
+  exit 1
+fi
 cleanup() {
   docker stop "$name" >/dev/null 2>&1 || true
   rm -f ./ci.db ./ci.db-shm ./ci.db-wal
