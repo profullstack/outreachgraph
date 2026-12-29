@@ -744,8 +744,40 @@ export interface CreditPurchaseView {
   readonly created_at: string;
 }
 
+/** A plan on sale, and what one payment for it would do to this account now. */
+export interface PlanOfferView {
+  readonly id: string;
+  readonly name: string;
+  readonly priceUsd: number;
+  readonly termDays: number;
+  readonly prospectsPerMonth: number;
+  readonly gridCellsPerMonth: number;
+  /** `closed`: this account cannot buy it here; `closedReason` says why. */
+  readonly change: 'new' | 'extend' | 'switch' | 'closed';
+  /** The paid-until this account would have after paying now. Null when closed. */
+  readonly paidUntilAfter: string | null;
+  readonly closedReason: string;
+}
+
+export interface PlanPurchaseView {
+  readonly id: string;
+  readonly plan_id: string;
+  readonly amount_usd: number;
+  readonly term_days: number;
+  readonly payment_url: string | null;
+  readonly status: string;
+  readonly paid_until: string | null;
+  readonly created_at: string;
+}
+
 export interface BillingView {
-  readonly plan: { readonly id: string; readonly name: string; readonly prospectsPerMonth: number };
+  readonly plan: {
+    readonly id: string;
+    readonly name: string;
+    readonly prospectsPerMonth: number;
+    /** When the paid term in force ends. Null on Free and on a plan with no end date. */
+    readonly paidUntil: string | null;
+  };
   readonly usage: { readonly prospectsContacted: number; readonly gridCells: number };
   readonly credits: {
     readonly granted: number;
@@ -757,6 +789,10 @@ export interface BillingView {
   readonly packs: readonly CreditPackView[];
   readonly purchases: readonly CreditPurchaseView[];
   readonly canPurchase: boolean;
+  readonly planOffers: readonly PlanOfferView[];
+  readonly planPurchases: readonly PlanPurchaseView[];
+  /** Payments are configured and this person is an owner or admin. */
+  readonly canBuyPlan: boolean;
 }
 
 export async function fetchBilling(): Promise<BillingView> {

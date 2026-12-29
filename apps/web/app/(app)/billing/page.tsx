@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import { CreditPacks } from '../../../components/credit-packs';
+import { PlanBilling } from '../../../components/plan-billing';
 import { RedeemCode } from '../../../components/redeem-code';
 import { TeamInboxBilling } from '../../../components/team-inbox-billing';
 import {
@@ -10,6 +11,7 @@ import {
   type BillingView,
   type TeamInboxBillingView,
 } from '../../../lib/api';
+import { billingSignInHref } from '../../../lib/plan-billing';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,9 +28,16 @@ export const metadata = { title: 'Billing · OutreachGraph' };
 export default async function BillingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ teamInboxPurchase?: string }>;
+  searchParams: Promise<{
+    teamInboxPurchase?: string;
+    plan?: string | string[];
+    planPurchase?: string | string[];
+  }>;
 }) {
-  const { teamInboxPurchase } = await searchParams;
+  // `plan` is the plan the public pricing page sent this visitor to buy, and
+  // `planPurchase` is a payment they are coming back from. Both are only
+  // looked up in what the API returns for this account.
+  const { teamInboxPurchase, plan, planPurchase } = await searchParams;
   let billing: BillingView | undefined;
   let teamInbox: TeamInboxBillingView | undefined;
   let offline = false;
@@ -39,7 +48,8 @@ export default async function BillingPage({
       fetchTeamInboxBilling(teamInboxPurchase),
     ]);
   } catch (error) {
-    if (error instanceof NotAuthenticatedError) redirect('/login');
+    // Back here after sign-in, with the plan still selected.
+    if (error instanceof NotAuthenticatedError) redirect(billingSignInHref(plan));
     if (error instanceof ApiUnavailableError) offline = true;
     else throw error;
   }
@@ -65,6 +75,7 @@ export default async function BillingPage({
         </p>
       ) : (
         <>
+          <PlanBilling billing={billing} plan={plan} planPurchase={planPurchase} />
           {teamInbox ? <TeamInboxBilling billing={teamInbox} /> : null}
           <CreditPacks initial={billing} />
           <RedeemCode />

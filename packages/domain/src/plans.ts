@@ -35,7 +35,10 @@ export type EffectivePlanId = PlanId | 'admin';
 export interface Plan {
   readonly id: EffectivePlanId;
   readonly name: string;
-  /** Monthly price in whole US dollars. `null` means "talk to us". */
+  /**
+   * Price in whole US dollars for one prepaid term of `PLAN_TERM_DAYS` days.
+   * `null` means "talk to us".
+   */
   readonly priceUsd: number | null;
   /** Unique prospects that may be contacted per calendar month. */
   readonly prospectsPerMonth: number;
@@ -125,6 +128,160 @@ export function planById(id: string): Plan {
   // sending without limit, which nobody notices until the bill or the
   // blocklist arrives.
   return PLANS[id as PlanId] ?? PLANS.free;
+}
+
+/**
+ * How long one payment for a plan lasts.
+ *
+ * Plans are prepaid terms: one payment, thirty days, and nothing renews by
+ * itself because no payment method is stored. When the term ends the account
+ * is back on Free until somebody pays again.
+ */
+export const PLAN_TERM_DAYS = 30;
+const DAY_MS = 86_400_000;
+
+/** A plan that can be bought with one payment: it is in `PLANS` and has a price above zero. */
+export type PurchasablePlan = Plan & { readonly id: PlanId; readonly priceUsd: number };
+
+/**
+ * The plan with this id, if a checkout may sell it.
+ *
+ * Free has nothing to pay for and Team has no listed price, so neither is
+ * returned. The id is matched against `PLAN_IDS` rather than read off the
+ * object, so `constructor` and friends are not plans.
+ */
+export function purchasablePlan(id: string): PurchasablePlan | undefined {
+  if (!(PLAN_IDS as readonly string[]).includes(id)) return undefined;
+  const plan = PLANS[id as PlanId];
+  if (plan.priceUsd === null || plan.priceUsd <= 0) return undefined;
+  return plan as PurchasablePlan;
+}
+
+/** Every plan a checkout may sell, in `PLAN_IDS` order. */
+export function purchasablePlans(): PurchasablePlan[] {
+  return PLAN_IDS.flatMap((id) => purchasablePlan(id) ?? []);
+}
+
+/** The billing row of an organization, as stored. */
+export interface PlanAccount {
+  readonly plan: string;
+  readonly status: string;
+  /**
+   * When the paid term ends, as an ISO time. Null on a row with no term: a
+   * plan somebody set by hand, which has no end date.
+   */
+  readonly periodEndsAt: string | null;
+}
+
+/** True when the row carries an end date that has passed (or cannot be read). */
+function termOver(account: PlanAccount, at: Date): boolean {
+  if (account.periodEndsAt === null) return false;
+  return !(Date.parse(account.periodEndsAt) > at.getTime());
+}
+
+/**
+ * The plan in force at `at`.
+ *
+ * No row is Free. A row that is not `active` is Free for limits. A row whose
+ * paid term has ended is Free: that is the whole of "nothing renews by
+ * itself". A row with no end date keeps its plan, as it did before terms
+ * existed.
+ */
+export function effectivePlan(account: PlanAccount | undefined, at: Date): Plan {
+  if (!account) return PLANS.free;
+  if (account.status !== 'active') return PLANS.free;
+  if (termOver(account, at)) return PLANS.free;
+  return planById(account.plan);
+}
+
+/**
+ * The end of the paid term in force at `at`, or null when there is none:
+ * no row, a row that is not active, Free, an ended term, or no end date.
+ */
+export function paidUntil(account: PlanAccount | undefined, at: Date): string | null {
+  if (!account || account.status !== 'active' || account.periodEndsAt === null) return null;
+  if (termOver(account, at)) return null;
+  if (planById(account.plan).id === 'free') return null;
+  return account.periodEndsAt;
+}
+
+/** Why a payment cannot change this account's plan. */
+export type PlanTermRefusal = 'account_not_active' | 'plan_set_by_hand';
+
+export type PlanTermDecision =
+  | {
+      readonly ok: true;
+      /** `new`: no term was running. `extend`: same plan. `switch`: another plan. */
+      readonly change: 'new' | 'extend' | 'switch';
+      readonly planId: PlanId;
+      readonly paidUntil: string;
+    }
+  | { readonly ok: false; readonly reason: PlanTermRefusal };
+
+/**
+ * What one confirmed payment for `purchased` does to an account, at `at`.
+ *
+ *   - No term running (no row, Free, or a term that has ended): the plan
+ *     starts now and runs `PLAN_TERM_DAYS` days.
+ *   - The same plan is running: the term is extended from its current end,
+ *     not from now, so paying early loses nothing.
+ *   - Another priced plan is running: the account switches now. The time
+ *     still unused is carried over at what was paid for it, so it becomes
+ *     `unused x old price / new price` of the new plan on top of the new
+ *     term. Carrying it day for day would sell the dearer plan at the cheaper
+ *     plan's price.
+ *
+ * Refused, rather than guessed at, when the row is not this code's to change:
+ * an account that is not `active`, or a plan somebody set by hand (no end
+ * date, no listed price, or a name that is not in `PLANS`).
+ */
+export function nextPlanTerm(
+  account: PlanAccount | undefined,
+  purchased: PurchasablePlan,
+  at: Date,
+): PlanTermDecision {
+  const termMs = PLAN_TERM_DAYS * DAY_MS;
+  const fresh = (): PlanTermDecision => ({
+    ok: true,
+    change: 'new',
+    planId: purchased.id,
+    paidUntil: new Date(at.getTime() + termMs).toISOString(),
+  });
+
+  if (!account) return fresh();
+  if (account.status !== 'active') return { ok: false, reason: 'account_not_active' };
+  if (account.plan === 'free') return fresh();
+
+  if (!(PLAN_IDS as readonly string[]).includes(account.plan)) {
+    return { ok: false, reason: 'plan_set_by_hand' };
+  }
+  const current = PLANS[account.plan as PlanId];
+
+  if (account.periodEndsAt === null) return { ok: false, reason: 'plan_set_by_hand' };
+  if (termOver(account, at)) return fresh();
+
+  const endsAt = Date.parse(account.periodEndsAt);
+
+  if (current.id === purchased.id) {
+    return {
+      ok: true,
+      change: 'extend',
+      planId: purchased.id,
+      paidUntil: new Date(endsAt + termMs).toISOString(),
+    };
+  }
+
+  if (current.priceUsd === null || current.priceUsd <= 0) {
+    return { ok: false, reason: 'plan_set_by_hand' };
+  }
+
+  const carriedMs = Math.floor(((endsAt - at.getTime()) * current.priceUsd) / purchased.priceUsd);
+  return {
+    ok: true,
+    change: 'switch',
+    planId: purchased.id,
+    paidUntil: new Date(at.getTime() + termMs + carriedMs).toISOString(),
+  };
 }
 
 export interface UsageSnapshot {

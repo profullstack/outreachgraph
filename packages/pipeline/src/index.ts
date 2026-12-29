@@ -171,6 +171,7 @@ export {
 } from './rules';
 export {
   budgetStatus,
+  planAccountFor,
   planFor,
   recordResearchUsage,
   usageFor,

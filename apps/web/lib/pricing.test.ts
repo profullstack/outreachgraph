@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { PLAN_IDS, PLANS } from '@outreachgraph/domain';
+import { PLAN_IDS, PLAN_TERM_DAYS, PLANS } from '@outreachgraph/domain';
 import sitemap from '../app/sitemap';
 import { PricingPlans } from '../components/pricing-plans';
 import { SUPPORT_EMAIL, planCta, pricingDescription, pricingPlans } from './pricing';
@@ -51,35 +51,40 @@ describe('public pricing page', () => {
 
       if (plan.priceUsd === null) {
         expect(card).toContain('>Contact us</span>');
+      } else if (plan.priceUsd === 0) {
+        expect(card).toContain('>$0</span>');
+        expect(card).toContain('>no payment</span>');
       } else {
+        // One payment for one term, not a monthly subscription.
         expect(card).toContain(`>$${count(plan.priceUsd)}</span>`);
-        expect(card).toContain('>a month</span>');
+        expect(card).toContain(`>for ${PLAN_TERM_DAYS} days</span>`);
+        expect(card).not.toContain('a month</span>');
       }
     }
   });
 
-  test('each card lists the limits and flags of its own plan object', () => {
+  test('each card lists the two allowances the meter enforces, from its own plan object', () => {
     const { cards } = renderCards();
 
     for (const id of PLAN_IDS) {
       const plan = PLANS[id];
       const card = cards.get(id) ?? '';
       expect(card).toContain(
-        `>Up to ${count(plan.prospectsPerMonth)} unique prospects contacted a month</li>`,
+        `>Up to ${count(plan.prospectsPerMonth)} unique prospects contacted per calendar month</li>`,
       );
       expect(card).toContain(
-        `>Up to ${count(plan.gridCellsPerMonth)} research answers a month</li>`,
-      );
-      expect(card).toContain(
-        plan.autopilot
-          ? '>Autopilot (unattended sending)</li>'
-          : '>No autopilot (unattended sending)</li>',
-      );
-      expect(card).toContain(plan.api ? '>API access</li>' : '>No API access</li>');
-      expect(card).toContain(
-        plan.seats === 1 ? '>1 seat</li>' : `>${count(plan.seats)} seats</li>`,
+        `>Up to ${count(plan.gridCellsPerMonth)} research answers per calendar month</li>`,
       );
     }
+  });
+
+  test('a plan flag nothing enforces is not printed', () => {
+    // `autopilot`, `api` and `seats` are fields of the plan object that no code
+    // gates on. Until one does, the page must not sell them as a difference.
+    const { html } = renderCards();
+    expect(html).not.toMatch(/autopilot/i);
+    expect(html).not.toMatch(/\bAPI\b/);
+    expect(html).not.toMatch(/\bseats?\b/i);
   });
 
   test('every paid plan has a buy link: sign in, then billing with that plan', () => {
@@ -139,9 +144,26 @@ describe('public pricing page', () => {
       expect(description).toContain(
         plan.priceUsd === null
           ? `${plan.name} (contact us)`
-          : `${plan.name} $${count(plan.priceUsd)} a month`,
+          : plan.priceUsd === 0
+            ? `${plan.name} $0`
+            : `${plan.name} $${count(plan.priceUsd)} for ${PLAN_TERM_DAYS} days`,
       );
     }
+    expect(description).toContain('nothing renews on its own');
+  });
+
+  test('the page says a plan is one payment that does not renew, without typing a number', () => {
+    const page = readFileSync(
+      join(import.meta.dir, '..', 'app', '(marketing)', 'pricing', 'page.tsx'),
+      'utf8',
+    );
+    expect(page).toContain('nothing renews on its own');
+    expect(page).toContain('goes back to Free unless you pay again');
+    // The term length and every price come from the domain package.
+    expect(page).toContain('{TERM_DAYS}');
+    expect(page).not.toMatch(/\$\d/);
+    expect(page).not.toMatch(/\b\d+\s+days\b/);
+    expect(page).not.toMatch(/per month|a month\b/);
   });
 
   test('/pricing is in the sitemap', () => {

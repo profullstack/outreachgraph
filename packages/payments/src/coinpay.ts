@@ -159,6 +159,24 @@ export interface ReadWebhook {
   readonly refs: readonly string[];
   readonly paid: boolean;
   readonly metadata: Record<string, unknown>;
+  /**
+   * The US dollar amount the event states, when it states one above zero.
+   *
+   * Absent is not "nothing was paid". CoinPay's crypto `payment.confirmed`
+   * carries no dollar amount and its `payment.forwarded` can carry
+   * `amount_usd: '0'`, both for payments that arrived in full, so a missing or
+   * zero amount says nothing. A stated amount is the settled fiat amount
+   * (`amount` is CoinPay's alias of `amount_usd`).
+   */
+  readonly amountUsd?: number;
+}
+
+/** A dollar amount above zero from a webhook field, or undefined. */
+function statedUsd(value: unknown): number | undefined {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+  if (typeof value === 'string' && value.trim() === '') return undefined;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 ? amount : undefined;
 }
 
 const PAID_STATUSES = new Set(['confirmed', 'forwarded']);
@@ -177,8 +195,9 @@ export function readWebhookEvent(payload: unknown): ReadWebhook {
     .filter((value, index, all) => all.indexOf(value) === index);
   const paid = status ? PAID_STATUSES.has(status) : PAID_TYPES.has(type);
   const metadata = (data.metadata ?? event.metadata ?? {}) as Record<string, unknown>;
+  const amountUsd = statedUsd(data.amount_usd) ?? statedUsd(data.amount);
 
-  return { type, status, refs, paid, metadata };
+  return { type, status, refs, paid, metadata, ...(amountUsd === undefined ? {} : { amountUsd }) };
 }
 
 export interface CreatedPayment {
