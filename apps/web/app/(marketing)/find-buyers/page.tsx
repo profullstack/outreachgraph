@@ -23,9 +23,14 @@ export default async function FindBuyersPage({
         <Link href="/" className="text-sm font-semibold">
           OutreachGraph
         </Link>
-        <Link href="/login" className="border-border rounded-xl border px-4 py-2 text-sm">
-          Sign in
-        </Link>
+        <div className="flex items-center gap-5">
+          <Link href="/pricing" className="text-sm font-medium">
+            Pricing
+          </Link>
+          <Link href="/login" className="border-border rounded-xl border px-4 py-2 text-sm">
+            Sign in
+          </Link>
+        </div>
       </nav>
       <header className="mb-6">
         <p className="text-ink-muted font-mono text-[11px] tracking-[0.14em] uppercase">

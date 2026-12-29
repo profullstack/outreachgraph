@@ -1,9 +1,9 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { cookies } from 'next/headers';
-import { Footer } from '@profullstack/footer/react';
 import Script from 'next/script';
 import { BrandLockup, BrandWordmark } from '../../components/brand';
+import { SiteFooter } from '../../components/site-footer';
 import { fetchRecentPublicConversations, type PublicConversationView } from '../../lib/api';
 
 export const dynamic = 'force-dynamic';
@@ -76,12 +76,19 @@ function SiteNav() {
         <Link href="/" aria-label="OutreachGraph home">
           <BrandLockup size="md" />
         </Link>
-        <Link
-          href="/login"
-          className="border-border rounded-xl border px-4 py-2.5 text-sm font-medium"
-        >
-          Sign in
-        </Link>
+        <div className="flex items-center gap-5">
+          {/* From `sm` up only: at phone width the lockup and the sign-in button
+              fill the row. The footer carries the same link at every width. */}
+          <Link href="/pricing" className="hidden text-sm font-medium sm:inline">
+            Pricing
+          </Link>
+          <Link
+            href="/login"
+            className="border-border rounded-xl border px-4 py-2.5 text-sm font-medium"
+          >
+            Sign in
+          </Link>
+        </div>
       </nav>
     </Band>
   );
@@ -542,28 +549,5 @@ function ClosingCta() {
         Get started free
       </Link>
     </Band>
-  );
-}
-
-function SiteFooter() {
-  return (
-    <>
-      <Band className="border-border border-t pt-6 pb-2">
-        <div className="text-ink-muted flex flex-wrap items-center justify-between gap-4 text-[13px]">
-          <BrandLockup size="sm" />
-          <span className="flex flex-wrap gap-x-4 gap-y-1">
-            <a href="/api/v1/public/llms.txt" className="hover:text-ink">
-              API docs
-            </a>
-            <a href="https://github.com/profullstack/outreachgraph" className="hover:text-ink">
-              Code
-            </a>
-          </span>
-        </div>
-      </Band>
-      <div className="text-ink">
-        <Footer site="https://outreachgraph.com/" />
-      </div>
-    </>
   );
 }
