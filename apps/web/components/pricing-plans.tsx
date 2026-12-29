@@ -27,9 +27,7 @@ export function PricingPlans({ plans }: { plans: readonly PricingPlan[] }) {
 
           <ul className="mt-5 flex flex-1 flex-col gap-2 text-[13.5px] leading-relaxed">
             {plan.includes.map((line) => (
-              <li key={line.text} className={line.included ? undefined : 'text-ink-muted'}>
-                {line.text}
-              </li>
+              <li key={line}>{line}</li>
             ))}
           </ul>
 

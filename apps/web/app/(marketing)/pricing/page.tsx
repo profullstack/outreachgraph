@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { cookies } from 'next/headers';
 import { PricingPlans } from '../../../components/pricing-plans';
 import { SiteFooter } from '../../../components/site-footer';
-import { SUPPORT_EMAIL, pricingDescription, pricingPlans } from '../../../lib/pricing';
+import { SUPPORT_EMAIL, TERM_DAYS, pricingDescription, pricingPlans } from '../../../lib/pricing';
 
 export const metadata = {
   title: 'Pricing · OutreachGraph',
@@ -10,15 +10,21 @@ export const metadata = {
 };
 
 /**
- * The public pricing page: every plan, its monthly price and what it covers.
+ * The public pricing page: every plan, its price for one term and what it
+ * covers.
  *
  * In the marketing group, so it needs no session. The cards are rendered on
  * the server from `PLANS` in `@outreachgraph/domain`, the table the meter
  * reads, so the page cannot quote a price the product does not use.
  *
+ * A plan is one payment for a fixed number of days and nothing renews by
+ * itself. The page says that next to the prices, because it is the first
+ * thing somebody used to subscriptions would get wrong.
+ *
  * The session cookie is read only to choose where the buttons point: a visitor
- * with no session goes through sign-in first and comes back to billing. As on
- * the landing page it is a presence check, and nothing is trusted from it.
+ * with no session goes through sign-in first and comes back to billing, where
+ * the plan they chose is selected. As on the landing page it is a presence
+ * check, and nothing is trusted from it.
  */
 export default async function PricingPage() {
   const jar = await cookies();
@@ -52,7 +58,8 @@ export default async function PricingPage() {
           </h1>
           <p className="text-ink-muted mt-3 max-w-xl text-base leading-relaxed">
             A plan sets how many unique prospects you can contact and how many research answers you
-            can run in a calendar month. Prices are in US dollars per month.
+            can run in a calendar month. Prices are in US dollars. One payment covers {TERM_DAYS}{' '}
+            days, and nothing renews on its own.
           </p>
         </header>
 
@@ -60,8 +67,15 @@ export default async function PricingPage() {
 
         <div className="text-ink-muted mt-8 max-w-xl text-sm leading-relaxed">
           <p>
+            A paid plan starts when your payment is confirmed and runs {TERM_DAYS} days. There is no
+            subscription and no stored payment method: when the {TERM_DAYS} days end, the account
+            goes back to Free unless you pay again. Paying again before the end adds {TERM_DAYS}{' '}
+            days to the same plan.
+          </p>
+          <p className="mt-3">
             A prospect counts once in a calendar month, however many messages they receive.
-            Allowances reset on the first day of each month (UTC).
+            Allowances are counted per calendar month and reset on the first day of each month
+            (UTC).
           </p>
           <p className="mt-3">
             Questions about a plan? Email{' '}

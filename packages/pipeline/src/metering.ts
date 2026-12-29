@@ -15,11 +15,12 @@
 
 import {
   ADMIN_PLAN,
+  effectivePlan,
   newId,
   periodStart,
-  planById,
   type CreditBalance,
   type Plan,
+  type PlanAccount,
   type UsageSnapshot,
 } from '@outreachgraph/domain';
 import { queryOne, type Client } from '@outreachgraph/db';
@@ -83,13 +84,39 @@ async function isStaffOrganization(db: Client, workspaceId: string): Promise<boo
 }
 
 /**
- * The plan this workspace is on.
+ * The billing row behind a workspace, as stored: the plan, whether the
+ * account is active, and when its paid term ends. Undefined when the
+ * organization has no billing account yet.
+ */
+export async function planAccountFor(
+  db: Client,
+  workspaceId: string,
+): Promise<PlanAccount | undefined> {
+  const row = await queryOne<{ plan: string; status: string; period_ends_at: string | null }>(
+    db,
+    `SELECT b.plan, b.status, b.period_ends_at
+       FROM workspaces w
+       JOIN billing_accounts b ON b.organization_id = w.organization_id
+      WHERE w.id = ?`,
+    [workspaceId],
+  );
+
+  if (!row) return undefined;
+  return { plan: row.plan, status: row.status, periodEndsAt: row.period_ends_at ?? null };
+}
+
+/**
+ * The plan this workspace is on at `at`.
  *
  * Billing lives on the organization rather than the workspace, so two
  * workspaces in one organization share an allowance. That is deliberate: the
  * alternative is a customer creating workspaces to reset a meter.
  */
-export async function planFor(db: Client, workspaceId: string): Promise<Plan> {
+export async function planFor(
+  db: Client,
+  workspaceId: string,
+  at: Date = new Date(),
+): Promise<Plan> {
   // Staff first, because it is the one answer a billing row must not be able
   // to override. Doing it here rather than at each call site is what makes it
   // cover the approval queue, autopilot, the cadence runner and the research
@@ -97,25 +124,13 @@ export async function planFor(db: Client, workspaceId: string): Promise<Plan> {
   // placed anywhere else is one that some fourth caller has to remember.
   if (await isStaffOrganization(db, workspaceId)) return ADMIN_PLAN;
 
-  const row = await queryOne<{ plan: string; status: string }>(
-    db,
-    `SELECT b.plan, b.status
-       FROM workspaces w
-       JOIN billing_accounts b ON b.organization_id = w.organization_id
-      WHERE w.id = ?`,
-    [workspaceId],
-  );
-
-  // No billing account is the free plan, not unlimited. A workspace that
-  // predates billing must not be the one that can send without limit.
-  if (!row) return planById('free');
-
-  // A suspended or past-due account keeps its plan's shape but is treated as
-  // free for limits, so service degrades to a trickle rather than stopping
-  // dead — a customer whose card expired should not lose a campaign.
-  if (row.status !== 'active') return planById('free');
-
-  return planById(row.plan);
+  // `effectivePlan` holds the rules, so they can be tested without a
+  // database: no billing account is the free plan, not unlimited (a workspace
+  // that predates billing must not be the one that can send without limit);
+  // an account that is not active keeps its plan's shape but is treated as
+  // free for limits; and a paid term that has ended is free, because plans
+  // are prepaid and nothing renews by itself.
+  return effectivePlan(await planAccountFor(db, workspaceId), at);
 }
 
 export interface BudgetStatus {
@@ -145,7 +160,7 @@ export async function budgetStatus(
 ): Promise<BudgetStatus> {
   const [organizationId, plan, usage] = await Promise.all([
     organizationFor(db, workspaceId),
-    planFor(db, workspaceId),
+    planFor(db, workspaceId, at),
     usageFor(db, workspaceId, at),
   ]);
 

@@ -48,6 +48,9 @@ export const ID_PREFIXES = {
   usageEvent: 'usg',
   creditLedgerEntry: 'crd',
   creditPurchase: 'cpu',
+  // A payment for one prepaid plan term, and the billing account it sets.
+  planPurchase: 'plp',
+  billingAccount: 'bil',
   contactImport: 'imp',
   contactImportReject: 'rej',
   personEmail: 'pem',

@@ -326,6 +326,7 @@ import {
 import { autogtmRoutes } from './autogtm';
 import { importReport, importReportCsv } from './import-report';
 import { inboxRoutes } from './inbox';
+import { planBillingOverview, startPlanPurchase } from './plan-billing';
 import { startTeamInboxCheckout, teamInboxBilling } from './team-inbox-billing';
 import { crmRoutes, webhookRoutes } from './webhooks';
 import { coinpayRoutes, type CoinPayRouteDeps } from './coinpay-behind';
@@ -6884,9 +6885,13 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     const actor = c.get('actor');
     const db = c.get('db');
 
-    const [status, overview] = await Promise.all([
+    const [status, overview, plans] = await Promise.all([
       budgetStatus(db, actor.workspaceId),
       billingOverview(db, { organizationId: actor.organizationId }),
+      planBillingOverview(db, {
+        organizationId: actor.organizationId,
+        workspaceId: actor.workspaceId,
+      }),
     ]);
 
     return c.json({
@@ -6894,6 +6899,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
         id: status.plan.id,
         name: status.plan.name,
         prospectsPerMonth: status.plan.prospectsPerMonth,
+        // When the paid term in force ends. Null on Free and on a plan with no end date.
+        paidUntil: plans.paidUntil,
       },
       usage: status.usage,
       credits: overview.credits,
@@ -6904,16 +6911,25 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
       // The UI cannot offer a chain the deployment has no credentials for, and
       // an empty list is a clearer "not for sale here" than a button that 503s.
       canPurchase: options.coinpay !== undefined,
+      // Plan terms: what is on sale, what a payment would do to this account,
+      // and the payments already opened. The same people who may buy credits
+      // may buy a plan, on the same rail.
+      planOffers: plans.offers,
+      planPurchases: plans.purchases,
+      canBuyPlan:
+        options.coinpay !== undefined && (actor.role === 'owner' || actor.role === 'admin'),
     });
   });
 
   /**
-   * Starts a credit purchase and hands back the hosted checkout URL.
+   * Starts a purchase and hands back the hosted checkout URL: a credit pack
+   * (`packId`) or one prepaid plan term (`planId`), never both.
    *
    * Owners and admins only. Buying credits spends the organization's money,
    * which is a narrower permission than approving outreach — `canApprove`
    * deliberately includes `member`, and a member should not be able to commit
-   * their employer to a payment.
+   * their employer to a payment. A plan is the same money, so it is the same
+   * gate.
    */
   api.post('/billing/checkout', async (c) => {
     const actor = c.get('actor');
@@ -6928,19 +6944,56 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
 
     const body = await parseBody(
       c.req.raw,
-      z.object({
-        packId: z.string().min(1),
-        // Older clients still send a chain; the buyer now picks on CoinPay's page.
-        blockchain: z.string().optional(),
-      }),
+      z
+        .object({
+          packId: z.string().min(1).optional(),
+          planId: z.string().min(1).optional(),
+          // Older clients still send a chain; the buyer now picks on CoinPay's page.
+          blockchain: z.string().optional(),
+        })
+        .refine((value) => (value.packId === undefined) !== (value.planId === undefined), {
+          message: 'Send packId or planId, not both.',
+        }),
     );
+
+    if (body.planId !== undefined) {
+      const result = await startPlanPurchase(c.get('db'), options.coinpay, {
+        organizationId: actor.organizationId,
+        workspaceId: actor.workspaceId,
+        userId: actor.userId,
+        planId: body.planId,
+        appUrl: options.appUrl ?? 'https://outreachgraph.com',
+      });
+
+      await repo.audit(options.db, {
+        workspaceId: actor.workspaceId,
+        actorKind: 'user',
+        actorId: actor.userId,
+        eventType: 'billing.checkout_started',
+        entityKind: 'plan_purchase',
+        entityId: result.purchaseId,
+        detail: { planId: result.plan.id, termDays: result.termDays },
+      });
+
+      return c.json(
+        {
+          purchaseId: result.purchaseId,
+          paymentUrl: result.paymentUrl,
+          plan: { id: result.plan.id, name: result.plan.name, priceUsd: result.plan.priceUsd },
+          termDays: result.termDays,
+        },
+        201,
+      );
+    }
+
+    const packId = body.packId ?? '';
 
     try {
       const result = await startCreditPurchase(c.get('db'), options.coinpay, {
         organizationId: actor.organizationId,
         workspaceId: actor.workspaceId,
         userId: actor.userId,
-        packId: body.packId,
+        packId,
         appUrl: options.appUrl ?? 'https://outreachgraph.com',
         ...(options.apiUrl ? { apiUrl: options.apiUrl } : {}),
       });

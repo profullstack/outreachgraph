@@ -13,6 +13,7 @@ import { CREDIT_PACKS, creditPackById, newId, type CreditPack } from '@outreachg
 import { now, queryOne, type Client } from '@outreachgraph/db';
 import { creditsFor, grantCredits } from '@outreachgraph/pipeline';
 import { CoinPayClient, readWebhookEvent } from '@outreachgraph/payments';
+import { applyPlanPayment } from './plan-billing';
 import { applyTeamInboxPayment } from './team-inbox-billing';
 
 export class BillingError extends Error {
@@ -145,6 +146,8 @@ export async function handleCoinPayWebhook(
   input: {
     readonly rawBody: string;
     readonly signature: string | null;
+    /** The moment a plan term is applied from. Tests pass one; production leaves it out. */
+    readonly at?: Date;
   },
 ): Promise<{ readonly handled: boolean; readonly credited: boolean; readonly detail: string }> {
   if (!input.signature) throw new BillingError('Missing webhook signature', 401);
@@ -203,6 +206,16 @@ export async function handleCoinPayWebhook(
   if (!purchase) {
     const teamInbox = await applyTeamInboxPayment(db, event);
     if (teamInbox) return teamInbox;
+
+    // A plan term is the third product on this callback. It is reached only
+    // here, after the signature above has been verified, and it finds its own
+    // row by the same session id.
+    const plan = await applyPlanPayment(db, event, {
+      unpaidStatus: webhookStatus(event.type, event.status),
+      ...(input.at ? { at: input.at } : {}),
+    });
+    if (plan) return plan;
+
     return { handled: false, credited: false, detail: `unknown payment ${event.refs.join(',')}` };
   }
 

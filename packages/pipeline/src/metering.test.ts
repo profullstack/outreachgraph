@@ -182,6 +182,29 @@ describe('planFor', () => {
     expect((await planFor(seeded.db, SEED.workspaceId)).id).toBe('free');
   });
 
+  test('a paid term that has ended is free, with nothing having to run', async () => {
+    // Plans are prepaid terms and nothing renews by itself. The row still
+    // says 'pro' after the term; the date is what makes it free.
+    seeded = await seedDatabase('meter-term');
+    await onPlan(seeded.db, 'pro');
+    await seeded.db.execute({
+      sql: `UPDATE billing_accounts SET period_ends_at = ? WHERE organization_id = ?`,
+      args: ['2026-08-18T12:00:00.000Z', SEED.organizationId],
+    });
+
+    const before = new Date('2026-08-18T11:59:59.999Z');
+    const atTheEnd = new Date('2026-08-18T12:00:00.000Z');
+    const after = new Date('2026-09-01T00:00:00.000Z');
+
+    expect((await planFor(seeded.db, SEED.workspaceId, before)).id).toBe('pro');
+    expect((await planFor(seeded.db, SEED.workspaceId, atTheEnd)).id).toBe('free');
+    expect((await planFor(seeded.db, SEED.workspaceId, after)).id).toBe('free');
+
+    // The allowance follows the plan at that moment, through the same road.
+    expect((await budgetStatus(seeded.db, SEED.workspaceId, before)).plan.id).toBe('pro');
+    expect((await budgetStatus(seeded.db, SEED.workspaceId, after)).plan.id).toBe('free');
+  });
+
   test('never resolves a billing row into the admin plan', async () => {
     // The reason 'admin' is not in PLAN_IDS. A customer row whose plan column
     // said 'admin' — a typo, a bad import, someone reaching the database —
