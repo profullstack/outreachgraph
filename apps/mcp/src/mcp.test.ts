@@ -205,6 +205,30 @@ describe('tools', () => {
     expect(calls[0]?.body).toEqual({ matchKeys: ['person:per_1'], reason: 'do_not_contact' });
   });
 
+  test('lists leave the long fields to the tool that reads one', async () => {
+    const body = {
+      campaigns: [
+        { id: 'c1', name: 'Alpha', status: 'active', brief: 'long' },
+        { id: 'c2', name: 'Beta', status: 'paused', brief: 'long' },
+      ],
+      workflows: [{ id: 'w1', name: 'W', plan: [], definition: {}, settings: {} }],
+    };
+    const client = createClient(CONFIG, recorder(ok(body)).fetchImpl);
+    expect(await toolByName('list_campaigns')!.run(client, { limit: 1 })).toEqual({
+      total: 2,
+      campaigns: [{ id: 'c1', name: 'Alpha', status: 'active' }],
+    });
+    expect(await toolByName('list_campaigns')!.run(client, { q: 'bet' })).toMatchObject({
+      total: 1,
+    });
+    expect(await toolByName('list_workflows')!.run(client, {})).toMatchObject({
+      workflows: [{ id: 'w1', name: 'W' }],
+    });
+    expect(JSON.stringify(await toolByName('list_workflows')!.run(client, {}))).not.toContain(
+      'plan',
+    );
+  });
+
   test('an id stays one path segment', async () => {
     const { fetchImpl, calls } = recorder(ok());
     const client = createClient(CONFIG, fetchImpl);
