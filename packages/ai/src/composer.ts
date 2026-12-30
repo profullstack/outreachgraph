@@ -207,7 +207,7 @@ export async function composeDraft(model: TextModel, input: ComposeInput): Promi
           : undefined;
       return {
         ok: true,
-        body: withDemo(body, input),
+        body: withDemo(withPaidPlan(body, input), input),
         ...(subject ? { subject } : {}),
         report,
         groundedSignalIds: [input.trigger.id],
@@ -340,6 +340,42 @@ export function withDemo(
 ): string {
   const demo = demoFor(input);
   return demo ? `${body}\n\nShort demo: ${demo}` : body;
+}
+
+/** How a product's paid plan is written as a value proposition: "Paid plan: <facts> Pricing: <url>". */
+const PAID_PLAN = /^Paid plan:\s*(.+?)\s*Pricing:\s*(https?:\/\/\S+)\s*$/s;
+
+/** The product's paid plan, or undefined when it does not state one. */
+export function paidPlanOf(
+  offering: Pick<OfferingContext, 'valuePropositions'>,
+): { readonly line: string; readonly url: string } | undefined {
+  for (const proposition of offering.valuePropositions) {
+    const match = PAID_PLAN.exec(proposition.trim());
+    if (match) return { line: match[1]!, url: match[2]! };
+  }
+  return undefined;
+}
+
+/**
+ * The body with its price and pricing link, added here when the model left
+ * either out. Small models drop them often, and an email that never says what
+ * the thing costs or where to buy it cannot lead to a sale. Same terms as the
+ * demo link: email only, and never in a style that promises not to pitch.
+ */
+export function withPaidPlan(
+  body: string,
+  input: Pick<ComposeInput, 'network' | 'voice' | 'offering'>,
+): string {
+  if (input.network !== 'email') return body;
+  if (input.voice && NO_DEMO_STYLES.has(input.voice.style)) return body;
+  const plan = paidPlanOf(input.offering);
+  if (!plan) return body;
+
+  const missing = [
+    /\$\s?\d/.test(body) ? '' : plan.line,
+    body.includes(plan.url) ? '' : plan.url,
+  ].filter(Boolean);
+  return missing.length > 0 ? `${body}\n\n${missing.join(' ')}` : body;
 }
 
 /**
