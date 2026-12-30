@@ -88,28 +88,35 @@ export const TOOLS: readonly ToolDefinition[] = [
       'Every campaign with its status (active, paused, archived), approval_mode ' +
       '(draft_and_approve means a person approves each message; trusted_automation means it sends ' +
       'unattended), people found, contacted, replied and cards awaiting approval. Start here to ' +
-      'decide what needs work.',
+      'decide what needs work. Active ones come first; total says how many matched. Instructions are ' +
+      'in get_campaign.',
     readOnly: true,
     inputSchema: {
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['active', 'paused', 'archived'] },
         q: { type: 'string', description: 'Only campaigns whose name contains this.' },
+        limit: { type: 'number', description: 'Maximum to return (default 50, at most 200).' },
       },
     },
     run: async (client, args) => {
-      const result = (await client.get('/campaigns')) as {
-        campaigns?: { status?: string; name?: string }[];
-      };
+      const result = (await client.get('/campaigns')) as { campaigns?: Record<string, unknown>[] };
       const status = str(args, 'status');
       const q = str(args, 'q')?.toLowerCase();
-      if (!status && !q) return result;
+      const matched = (result.campaigns ?? []).filter(
+        (campaign) =>
+          (!status || campaign.status === status) &&
+          (!q ||
+            String(campaign.name ?? '')
+              .toLowerCase()
+              .includes(q)),
+      );
       return {
-        campaigns: (result.campaigns ?? []).filter(
-          (campaign) =>
-            (!status || campaign.status === status) &&
-            (!q || (campaign.name ?? '').toLowerCase().includes(q)),
-        ),
+        total: matched.length,
+        // The brief is long and get_campaign has it.
+        campaigns: matched
+          .slice(0, typeof args.limit === 'number' ? Math.min(args.limit, 200) : 50)
+          .map(({ brief: _brief, ...campaign }) => campaign),
       };
     },
   },
@@ -2369,7 +2376,17 @@ export const TOOLS: readonly ToolDefinition[] = [
       'failures this week.',
     readOnly: true,
     inputSchema: { type: 'object', properties: {} },
-    run: (client) => client.get('/workflows'),
+    run: async (client) => {
+      const result = (await client.get('/workflows')) as { workflows?: Record<string, unknown>[] };
+      return {
+        ...result,
+        // The step graph and plan of every workflow at once is most of a
+        // model's context. get_workflow has them.
+        workflows: (result.workflows ?? []).map(
+          ({ plan: _plan, definition: _definition, settings: _settings, ...workflow }) => workflow,
+        ),
+      };
+    },
   },
   {
     name: 'get_workflow',
@@ -2744,7 +2761,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         stage: str(args, 'stage'),
         email: str(args, 'email'),
         q: str(args, 'q'),
-        limit: typeof args.limit === 'number' ? String(args.limit) : undefined,
+        limit: String(typeof args.limit === 'number' ? args.limit : 50),
       }),
   },
   {
