@@ -246,7 +246,7 @@ export async function draftForRecommendation(
     minIdentityConfidence: workspace?.min_outreach_confidence ?? 0.85,
     priorDraftHashes: priorHashes.map((r) => r.similarity_hash),
     ...(guidance ? { guidance } : {}),
-    ...(siteAudit ? { siteAudit } : {}),
+    ...(siteAudit && sellsSiteWork(offering) ? { siteAudit } : {}),
     ...(demoUrl && !demoAlreadySent ? { demoUrl } : {}),
   });
 
@@ -288,6 +288,22 @@ export async function draftForRecommendation(
   ]);
 
   return { ok: true, draftId };
+}
+
+/**
+ * Whether a product is about websites or search, so a homepage audit is a
+ * reason to write. The composer is told to ignore an audit that does not fit,
+ * and small models use it anyway: compute and trading products were opening
+ * with a stranger's meta description. So an audit that cannot fit is not shown.
+ */
+export function sellsSiteWork(offering: {
+  readonly name: string;
+  readonly category: string;
+  readonly value_propositions: string;
+}): boolean {
+  return /\b(seo|aeo|search engine optimi[sz]ation|(web)?site audit(s|ing)?|web(site)? (design|development))\b/i.test(
+    [offering.name, offering.category, offering.value_propositions].join(' '),
+  );
 }
 
 function siteAuditContext(

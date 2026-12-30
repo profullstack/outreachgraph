@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'bun:test';
-import { composeDraft, splitSubject, subjectProblem, type ComposeInput } from './composer';
+import {
+  composeDraft,
+  splitSubject,
+  subjectProblem,
+  type ComposeInput,
+  paidPlanOf,
+  withPaidPlan,
+} from './composer';
+import { sellsSiteWork } from './draft';
 import { StubModel, type GenerateInput, type GenerateResult, type TextModel } from './model';
 
 function input(overrides: Partial<ComposeInput> = {}): ComposeInput {
@@ -475,5 +483,60 @@ describe('the homepage audit as an optional angle', () => {
     const model = new StubModel(GOOD_DRAFT);
     await composeDraft(model, input());
     expect(model.calls[0]!.user).not.toContain('seo.rank');
+  });
+});
+
+describe('the paid plan in an email', () => {
+  const url = 'https://example.com/pricing';
+  const offering = {
+    ...input().offering,
+    valuePropositions: [`Paid plan: Rooms are free; a pass is $5 for 30 days. Pricing: ${url}`],
+  };
+
+  test('reads the line and the link from the value proposition', () => {
+    expect(paidPlanOf(offering)).toEqual({
+      line: 'Rooms are free; a pass is $5 for 30 days.',
+      url,
+    });
+    expect(paidPlanOf({ valuePropositions: ['Fast.', 'Paid plan: no link'] })).toBeUndefined();
+  });
+
+  test('adds only what the model left out', () => {
+    const email = input({ network: 'email', offering });
+    expect(withPaidPlan('Hello.', email)).toBe(
+      `Hello.\n\nRooms are free; a pass is $5 for 30 days. ${url}`,
+    );
+    expect(withPaidPlan('A pass is $5.', email)).toBe(`A pass is $5.\n\n${url}`);
+    const whole = `A pass is $5: ${url}`;
+    expect(withPaidPlan(whole, email)).toBe(whole);
+  });
+
+  test('stays out of social replies, no-pitch styles and products with no paid plan', () => {
+    expect(withPaidPlan('Hi.', input({ network: 'bluesky', offering }))).toBe('Hi.');
+    expect(
+      withPaidPlan(
+        'Hi.',
+        input({ network: 'email', offering, voice: { style: 'helpful_no_pitch' } }),
+      ),
+    ).toBe('Hi.');
+    expect(withPaidPlan('Hi.', input({ network: 'email' }))).toBe('Hi.');
+  });
+});
+
+describe('which products are shown a homepage audit', () => {
+  const product = (name: string, category: string, value: string) => ({
+    name,
+    category,
+    value_propositions: JSON.stringify([value]),
+  });
+
+  test('only those that sell website or search work', () => {
+    expect(
+      sellsSiteWork(product('CrawlProof', 'Website Auditing', 'Audits for SEO and AEO.')),
+    ).toBe(true);
+    expect(sellsSiteWork(product('c0mpute', 'Rent compute', 'A Linux shell over SSH.'))).toBe(
+      false,
+    );
+    expect(sellsSiteWork(product('OutreachGraph', 'Sales', 'Finds reasons to write.'))).toBe(false);
   });
 });
