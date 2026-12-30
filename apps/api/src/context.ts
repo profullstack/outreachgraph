@@ -18,8 +18,9 @@ export interface RequestActor {
    * What the caller presented. Absent means a session, which is what every
    * caller was before API keys existed. A key may do what its owner may do,
    * except mint more keys — that stays with the person who signs in.
+   * `oauth` is a chat app somebody connected at `/mcp`; see `refuseUnattended`.
    */
-  readonly credential?: 'session' | 'api_key' | 'service' | 'device';
+  readonly credential?: 'session' | 'api_key' | 'service' | 'device' | 'oauth';
 }
 
 export interface AppEnv {
@@ -77,4 +78,19 @@ export class ApiError extends Error {
 /** Roles permitted to approve outbound actions. */
 export function canApprove(actor: RequestActor): boolean {
   return actor.role === 'owner' || actor.role === 'admin' || actor.role === 'member';
+}
+
+/**
+ * Stops a connected chat app from switching off a check a person makes.
+ *
+ * ChatGPT and claude.ai read strangers' replies out of the inbox and then act,
+ * so a message can try to talk them into something. Approving one message is
+ * bounded by the policy engine; turning on unattended sending is not one
+ * message, so that stays with the person in the web app.
+ */
+export function refuseUnattended(actor: RequestActor, what: string): void {
+  if (actor.credential !== 'oauth') return;
+  throw ApiError.forbidden(
+    `${what} is not available to a connected chat app. Do it in the OutreachGraph web app`,
+  );
 }

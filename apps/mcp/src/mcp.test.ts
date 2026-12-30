@@ -148,6 +148,8 @@ describe('tools', () => {
 
       await tool
         .run(client, {
+          input: 'https://example.com',
+          status: 'paused',
           recommendationId: 'rec_1',
           personId: 'per_1',
           gridId: 'grd_1',
@@ -194,6 +196,24 @@ describe('tools', () => {
       expect(calls.length).toBeGreaterThan(0);
       expect(calls[0]?.url.startsWith('https://api.test/api/v1')).toBe(true);
     }
+  });
+
+  test('suppress sends the key the API matches on', async () => {
+    // It used to send a personId, which the API refused: nobody was suppressed.
+    const { fetchImpl, calls } = recorder(ok());
+    await toolByName('suppress')!.run(createClient(CONFIG, fetchImpl), { personId: 'per_1' });
+    expect(calls[0]?.body).toEqual({ matchKeys: ['person:per_1'], reason: 'do_not_contact' });
+  });
+
+  test('an id stays one path segment', async () => {
+    const { fetchImpl, calls } = recorder(ok());
+    const client = createClient(CONFIG, fetchImpl);
+    const approve = toolByName('approve')!;
+    await approve.run(client, { recommendationId: 'approve-all?x=' });
+    expect(calls[0]?.url).toBe(
+      'https://api.test/api/v1/recommendations/approve-all%3Fx%3D/approve',
+    );
+    await expect(runTool(approve, client, { recommendationId: '..' })).rejects.toThrow('not an id');
   });
 
   test('update_openprofile sends the overlay as a PUT and refuses an empty one', async () => {

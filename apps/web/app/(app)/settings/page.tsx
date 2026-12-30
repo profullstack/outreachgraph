@@ -205,6 +205,18 @@ export default async function SettingsPage() {
                   </Link>
                 </li>
               ))}
+              <li>
+                {/* Served by the API, not this app, so a plain link. */}
+                <a
+                  href="/api/v1/oauth/connections"
+                  className="bg-surface-raised flex items-baseline justify-between gap-3 px-4 py-3"
+                >
+                  <span className="text-sm font-medium">ChatGPT and Claude</span>
+                  <span className="text-ink-muted truncate text-xs">
+                    Run campaigns and answer replies from a chat
+                  </span>
+                </a>
+              </li>
             </ul>
           </Section>
 

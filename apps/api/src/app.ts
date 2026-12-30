@@ -302,7 +302,7 @@ import {
   clientKey,
   listPublicDirectory,
 } from './public-directory';
-import { ApiError, canApprove, type AppEnv, type RequestActor } from './context';
+import { ApiError, canApprove, refuseUnattended, type AppEnv, type RequestActor } from './context';
 import {
   bearerMayEdit,
   composeProfile,
@@ -365,6 +365,7 @@ import {
 import type { LeadMonitor } from '@outreachgraph/pipeline';
 import type { FeedSource, TopPostReader } from '@outreachgraph/providers';
 import type { ChovyConfig, Fetcher as RedditFetcher } from '@outreachgraph/ideas';
+import { mountMcp, mountMcpOauth, type McpDeps } from './mcp-server';
 import { clientIp, createThrottles, isQuotedUserAgent, type ThrottleConfig } from './throttle';
 import { llmsText, openApiDocument } from './autogtm-docs';
 import {
@@ -816,11 +817,21 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   const profiles = createProfileStore(options.db);
 
   /**
+   * Requests the MCP server made to this app in process, and who for. Keyed by
+   * the request object itself, so nothing arriving over the network can be in
+   * here.
+   */
+  const dispatched = new WeakMap<Request, RequestActor>();
+
+  /**
    * Resolves the caller: a session cookie for humans, or the service token for
    * internal machine callers. Injected `authenticate` wins, which is how tests
    * drive the app without minting sessions.
    */
   const resolveActor = async (request: Request): Promise<RequestActor | undefined> => {
+    const inProcess = dispatched.get(request);
+    if (inProcess) return inProcess;
+
     if (options.authenticate) return options.authenticate(request);
 
     const cookie = readCookie(request.headers.get('cookie'), SESSION_COOKIE);
@@ -1721,6 +1732,21 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
    * refuses a form posted from another site.
    */
   api.post('/billing/checkout/form', (c) => creditCheckout.POST(c.req.raw));
+
+  // The hosted MCP server for ChatGPT and Claude, and its OAuth (mcp-server.ts).
+  const mcpDeps: McpDeps = {
+    db: options.db,
+    origin: new URL(options.appUrl ?? 'https://outreachgraph.com').origin,
+    version: options.version ?? '0.0.0',
+    throttles,
+    resolveActor,
+    dispatch: async (request, actor) => {
+      dispatched.set(request, actor);
+      return app.fetch(request);
+    },
+  };
+  mountMcp(app, mcpDeps);
+  mountMcpOauth(api, mcpDeps);
 
   // RFC 8628: the code is entered on the user's own browser after existing
   // password or CoinPay sign-in. A device credential never becomes a session.
@@ -2727,6 +2753,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     const body = safeJson(await c.req.raw.text());
     if (actor.credential === 'device' && body.autopilot === true)
       throw ApiError.forbidden('device tokens cannot enable autopilot');
+    if (body.autopilot === true) refuseUnattended(actor, 'autopilot');
     const input = typeof body.input === 'string' ? body.input : '';
 
     // Every campaign reads a URL of its own on a schedule: the one given, else
@@ -2832,6 +2859,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     }
 
     const body = safeJson(await c.req.raw.text());
+    if (body.autopilot === true) refuseUnattended(actor, 'autopilot');
 
     let result;
     try {
@@ -2881,6 +2909,18 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     const body = safeJson(await c.req.raw.text());
     const changed: Record<string, unknown> = {};
     let touched = false;
+
+    if (actor.credential === 'oauth') {
+      if (body.autopilot === true) refuseUnattended(actor, 'autopilot');
+      if (body.autoReply !== undefined) refuseUnattended(actor, 'changing how replies are sent');
+      if (body.limits !== undefined) refuseUnattended(actor, 'changing sending limits');
+      if (body.status === 'active') {
+        const current = await repo.getCampaign(db, actor.workspaceId, campaignId);
+        if (current?.approval_mode === 'trusted_automation') {
+          refuseUnattended(actor, 'resuming a campaign that sends without approval');
+        }
+      }
+    }
 
     if (typeof body.autopilot === 'boolean') {
       // Turning it *on* spends money without asking again, so it carries the
@@ -3690,6 +3730,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   api.get('/people', async (c) => {
     const actor = c.get('actor');
     const limit = clampLimit(c.req.query('limit'));
+    const campaignId = c.req.query('campaignId');
 
     const rows = await c.get('db').execute({
       sql: `SELECT p.id, p.kind, p.display_name, p.current_title, p.avatar_url, p.identity_confidence,
@@ -3706,9 +3747,10 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
               LEFT JOIN scores s
                      ON s.person_id = cp.person_id AND s.campaign_id = cp.campaign_id
              WHERE cp.workspace_id = ? AND p.status != 'deleted'
+                   ${campaignId ? 'AND cp.campaign_id = ?' : ''}
           ORDER BY COALESCE(s.opportunity, -1) DESC, p.display_name ASC
              LIMIT ?`,
-      args: [actor.workspaceId, limit],
+      args: [actor.workspaceId, ...(campaignId ? [campaignId] : []), limit],
     });
 
     return c.json({ people: rows.rows });
@@ -5667,6 +5709,7 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     const body = safeJson(await c.req.raw.text());
     if (actor.credential === 'device' && body.status === 'active')
       throw ApiError.forbidden('device tokens cannot activate cadences');
+    if (body.status === 'active') refuseUnattended(actor, 'activating a plan');
     const steps = Array.isArray(body.steps) ? body.steps : [];
 
     const result = await createCadence(db, {

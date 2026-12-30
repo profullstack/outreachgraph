@@ -73,7 +73,7 @@ import {
   setCampaignAutopilot,
   setCampaignStatus,
 } from './campaigns';
-import { ApiError, canApprove, type AppEnv, type RequestActor } from './context';
+import { ApiError, canApprove, refuseUnattended, type AppEnv, type RequestActor } from './context';
 import { importReport, importReportCsv, reasonText } from './import-report';
 import * as repo from './repository';
 import { UnknownProductError } from './workspace-profile';
@@ -912,6 +912,7 @@ export function autogtmRoutes(deps: AutogtmDeps): Hono<AppEnv> {
       throw ApiError.badRequest('an archived campaign takes no new leads');
     }
     const body = await parse(c.req.raw, appendBody);
+    if (body.allow_flagged === true) refuseUnattended(actor, 'sending to screened leads');
 
     let rows: RawContact[];
     if (body.csv) {
@@ -1102,6 +1103,7 @@ export function autogtmRoutes(deps: AutogtmDeps): Hono<AppEnv> {
     const actor = c.get('actor');
     const db = c.get('db');
     requireWriter(actor, 'overriding lead screening');
+    refuseUnattended(actor, 'overriding lead screening');
     const personId = c.req.param('person_id');
     const body = await parse(c.req.raw, allowBody);
     const changed = await setScreenAllowed(db, {

@@ -47,7 +47,154 @@ function require(args: Record<string, unknown>, key: string): string {
   return value;
 }
 
+/**
+ * A required argument used as one path segment.
+ *
+ * Encoded, so an id of `x/../api-keys` or `approve-all?` stays one segment and
+ * can never turn a call into a call to a different route. `encodeURIComponent`
+ * leaves dots alone and a URL parser resolves `..`, so those are refused.
+ */
+function seg(args: Record<string, unknown>, key: string): string {
+  const value = require(args, key);
+  if (/^\.+$/.test(value)) throw new Error(`${key} is not an id`);
+  return encodeURIComponent(value);
+}
+
 export const TOOLS: readonly ToolDefinition[] = [
+  {
+    name: 'whoami',
+    title: 'Who is signed in',
+    description:
+      'The signed-in person, their role, and the workspace every other tool acts on, by id and ' +
+      'name. Call it first when it is unclear which workspace is connected.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    run: (client) => client.get('/auth/me'),
+  },
+  {
+    name: 'list_products',
+    title: 'List products',
+    description:
+      'The products this workspace sells (offerings), each with its id. Every campaign sells one ' +
+      'product; the ids here are the offeringId other tools ask for.',
+    readOnly: true,
+    inputSchema: { type: 'object', properties: {} },
+    run: (client) => client.get('/products'),
+  },
+  {
+    name: 'list_campaigns',
+    title: 'List campaigns',
+    description:
+      'Every campaign with its status (active, paused, archived), approval_mode ' +
+      '(draft_and_approve means a person approves each message; trusted_automation means it sends ' +
+      'unattended), people found, contacted, replied and cards awaiting approval. Start here to ' +
+      'decide what needs work.',
+    readOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['active', 'paused', 'archived'] },
+        q: { type: 'string', description: 'Only campaigns whose name contains this.' },
+      },
+    },
+    run: async (client, args) => {
+      const result = (await client.get('/campaigns')) as {
+        campaigns?: { status?: string; name?: string }[];
+      };
+      const status = str(args, 'status');
+      const q = str(args, 'q')?.toLowerCase();
+      if (!status && !q) return result;
+      return {
+        campaigns: (result.campaigns ?? []).filter(
+          (campaign) =>
+            (!status || campaign.status === status) &&
+            (!q || (campaign.name ?? '').toLowerCase().includes(q)),
+        ),
+      };
+    },
+  },
+  {
+    name: 'get_campaign',
+    title: 'Read one campaign',
+    description:
+      'One campaign: its product, status, instructions, targeting, daily limit and results so far ' +
+      '(contacted, replied and so on).',
+    readOnly: true,
+    inputSchema: {
+      type: 'object',
+      properties: { campaignId: { type: 'string' } },
+      required: ['campaignId'],
+    },
+    run: (client, args) => client.get(`/autogtm/campaigns/${seg(args, 'campaignId')}`),
+  },
+  {
+    name: 'get_analytics',
+    title: 'Outreach results',
+    description:
+      'Headline numbers for the workspace: what was sent, replied to and won. Pass campaignId to ' +
+      "add that campaign's funnel, stage by stage.",
+    readOnly: true,
+    inputSchema: { type: 'object', properties: { campaignId: { type: 'string' } } },
+    run: (client, args) =>
+      client.get(
+        '/analytics',
+        str(args, 'campaignId') ? { campaignId: str(args, 'campaignId') } : {},
+      ),
+  },
+  {
+    name: 'create_campaign',
+    title: 'Start a campaign',
+    description:
+      'Start a campaign from one input: a company website to read, or a plain description of the ' +
+      'market ("dental clinics in Ohio with an online shop"). It begins finding and scoring ' +
+      'prospects at once, which uses prospect credits. It sends nothing: every message waits in ' +
+      'the approval queue until a person approves it.',
+    readOnly: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        input: { type: 'string', description: 'A website, or who to look for in plain words.' },
+        name: { type: 'string' },
+        offeringId: { type: 'string', description: 'The product to sell, from list_products.' },
+        sourceUrl: {
+          type: 'string',
+          description: 'A page the campaign reads on a schedule. Defaults to the product website.',
+        },
+      },
+      required: ['input'],
+    },
+    run: (client, args) =>
+      client.post('/campaigns', {
+        input: require(args, 'input'),
+        ...(str(args, 'name') ? { name: str(args, 'name') } : {}),
+        ...(str(args, 'offeringId') ? { offeringId: str(args, 'offeringId') } : {}),
+        ...(str(args, 'sourceUrl') ? { sourceUrl: str(args, 'sourceUrl') } : {}),
+      }),
+  },
+  {
+    name: 'set_campaign_status',
+    title: 'Pause or resume a campaign',
+    description:
+      'Pausing stops a campaign finding, scoring and sending. Resuming starts it again under the ' +
+      'approval mode it already has, which this tool cannot change.',
+    readOnly: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        campaignId: { type: 'string' },
+        status: { type: 'string', enum: ['active', 'paused'] },
+      },
+      required: ['campaignId', 'status'],
+    },
+    run: (client, args) => {
+      const status = require(args, 'status');
+      if (status !== 'active' && status !== 'paused') {
+        throw new Error('status is active or paused');
+      }
+      if (!client.patch) throw new Error('this client cannot PATCH');
+      return client.patch(`/campaigns/${seg(args, 'campaignId')}`, { status });
+    },
+  },
   {
     name: 'find_prospects',
     title: 'Find prospects',
@@ -98,7 +245,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { personId: { type: 'string' } },
       required: ['personId'],
     },
-    run: (client, args) => client.get(`/people/${require(args, 'personId')}/signals`),
+    run: (client, args) => client.get(`/people/${seg(args, 'personId')}/signals`),
   },
   {
     name: 'check_policy',
@@ -119,28 +266,47 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
       required: ['recommendationId'],
     },
-    run: (client, args) =>
-      client.get(`/recommendations/${require(args, 'recommendationId')}/share`),
+    run: (client, args) => client.get(`/recommendations/${seg(args, 'recommendationId')}/share`),
   },
   {
     name: 'list_recommendations',
     title: 'List the approval queue',
     description:
-      'Cards waiting for a decision, each naming the prospect, the proposed action, the ' +
-      'network, and the policy decision it was generated under.',
+      'Cards waiting for a decision, each naming the prospect, the recipient address, the proposed ' +
+      'action, the network, the drafted subject and body, and the policy decision it was generated ' +
+      'under. Nothing here has been sent.',
     readOnly: true,
     inputSchema: {
       type: 'object',
       properties: {
-        status: { type: 'string', description: 'pending, approved, executed, skipped.' },
-        limit: { type: 'number' },
+        filter: {
+          type: 'string',
+          enum: ['all', 'ready', 'needs_draft', 'research'],
+          description: 'ready: a message is written. needs_draft: use draft_message first.',
+        },
+        limit: { type: 'number', description: 'Maximum to return (default 25, at most 100).' },
       },
     },
     run: (client, args) =>
       client.get('/recommendations', {
-        ...(str(args, 'status') ? { status: str(args, 'status') } : {}),
+        ...(str(args, 'filter') ? { filter: str(args, 'filter') } : {}),
         limit: String(typeof args.limit === 'number' ? Math.min(args.limit, 100) : 25),
       }),
+  },
+  {
+    name: 'skip_recommendation',
+    title: 'Skip a card',
+    description:
+      'Turn one card down so it leaves the approval queue. Nothing is sent. The decision is ' +
+      'recorded and the card does not come back.',
+    readOnly: false,
+    inputSchema: {
+      type: 'object',
+      properties: { recommendationId: { type: 'string' } },
+      required: ['recommendationId'],
+    },
+    run: (client, args) =>
+      client.post(`/recommendations/${seg(args, 'recommendationId')}/skip`, {}),
   },
   {
     name: 'draft_message',
@@ -156,7 +322,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['recommendationId'],
     },
     run: (client, args) =>
-      client.post(`/recommendations/${require(args, 'recommendationId')}/draft`, {}),
+      client.post(`/recommendations/${seg(args, 'recommendationId')}/draft`, {}),
   },
   {
     name: 'approve',
@@ -175,7 +341,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['recommendationId'],
     },
     run: (client, args) =>
-      client.post(`/recommendations/${require(args, 'recommendationId')}/approve`, {
+      client.post(`/recommendations/${seg(args, 'recommendationId')}/approve`, {
         ...(str(args, 'note') ? { note: str(args, 'note') } : {}),
       }),
   },
@@ -198,7 +364,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['recommendationId', 'network'],
     },
     run: (client, args) =>
-      client.post(`/recommendations/${require(args, 'recommendationId')}/share`, {
+      client.post(`/recommendations/${seg(args, 'recommendationId')}/share`, {
         network: require(args, 'network'),
       }),
   },
@@ -225,8 +391,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { cadenceId: { type: 'string' } },
       required: ['cadenceId'],
     },
-    run: (client, args) =>
-      client.get(`/cadences/${encodeURIComponent(require(args, 'cadenceId'))}`),
+    run: (client, args) => client.get(`/cadences/${seg(args, 'cadenceId')}`),
   },
   {
     name: 'get_list_sources',
@@ -294,7 +459,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['offeringId', 'enabled'],
     },
     run: (client, args) =>
-      client.put(`/planner/offerings/${encodeURIComponent(require(args, 'offeringId'))}`, {
+      client.put(`/planner/offerings/${seg(args, 'offeringId')}`, {
         enabled: args.enabled === true,
       }),
   },
@@ -311,8 +476,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { cadenceId: { type: 'string' } },
       required: ['cadenceId'],
     },
-    run: (client, args) =>
-      client.get(`/cadences/${encodeURIComponent(require(args, 'cadenceId'))}/variants`),
+    run: (client, args) => client.get(`/cadences/${seg(args, 'cadenceId')}/variants`),
   },
   {
     name: 'create_cadence',
@@ -413,7 +577,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['gridId'],
     },
     run: (client, args) =>
-      client.post(`/grids/${require(args, 'gridId')}/run`, {
+      client.post(`/grids/${seg(args, 'gridId')}/run`, {
         ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
       }),
   },
@@ -427,7 +591,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { gridId: { type: 'string' } },
       required: ['gridId'],
     },
-    run: (client, args) => client.get(`/grids/${require(args, 'gridId')}`),
+    run: (client, args) => client.get(`/grids/${seg(args, 'gridId')}`),
   },
   {
     name: 'list_playbooks',
@@ -502,7 +666,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { batchId: { type: 'string' } },
       required: ['batchId'],
     },
-    run: (client, args) => client.get(`/batches/${encodeURIComponent(require(args, 'batchId'))}`),
+    run: (client, args) => client.get(`/batches/${seg(args, 'batchId')}`),
   },
   {
     name: 'add_people_from_social',
@@ -660,8 +824,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       'them into the ones it has (nothing is removed). Edit them with update_buyer_lead_monitor painPhrases.',
     readOnly: false,
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-    run: (client, args) =>
-      client.post(`/buyer-leads/monitors/${encodeURIComponent(require(args, 'id'))}/phrases`, {}),
+    run: (client, args) => client.post(`/buyer-leads/monitors/${seg(args, 'id')}/phrases`, {}),
   },
   {
     name: 'campaign_hubs',
@@ -682,7 +845,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['campaignId'],
     },
     run: (client, args) => {
-      const path = `/campaigns/${encodeURIComponent(require(args, 'campaignId'))}/hubs${
+      const path = `/campaigns/${seg(args, 'campaignId')}/hubs${
         typeof args.limit === 'number' ? `?limit=${args.limit}` : ''
       }`;
       return args.refresh === true ? client.post(path, {}) : client.get(path);
@@ -696,8 +859,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       'Reddit archive is read politely, a few seconds per request.',
     readOnly: false,
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-    run: (client, args) =>
-      client.post(`/buyer-leads/monitors/${encodeURIComponent(require(args, 'id'))}/scan`, {}),
+    run: (client, args) => client.post(`/buyer-leads/monitors/${seg(args, 'id')}/scan`, {}),
   },
   {
     name: 'draft_buyer_lead_reply',
@@ -707,8 +869,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       'to the human, who posts it in the community under their own name, then mark the lead replied.',
     readOnly: false,
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-    run: (client, args) =>
-      client.post(`/buyer-leads/${encodeURIComponent(require(args, 'id'))}/draft`, {}),
+    run: (client, args) => client.post(`/buyer-leads/${seg(args, 'id')}/draft`, {}),
   },
   {
     name: 'preview_buyer_conversations',
@@ -717,7 +878,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       'Reads a website, searches the last two weeks of Reddit, Hacker News and Bluesky for people asking ' +
       'for what it sells, and returns up to 12 posts scored for fit (0-100) with a reason. Stores nothing ' +
       'and needs no monitor; cached a day per site. Use create_buyer_lead_monitor to keep watching.',
-    readOnly: true,
+    readOnly: false,
     inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
     run: async (client, args) => {
       type Body = { preview?: unknown; status?: string; id?: string };
@@ -760,7 +921,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['offeringId', 'demoUrl'],
     },
     run: (client, args) =>
-      client.put(`/products/${encodeURIComponent(require(args, 'offeringId'))}/demo`, {
+      client.put(`/products/${seg(args, 'offeringId')}/demo`, {
         demoUrl: args.demoUrl ?? null,
       }),
   },
@@ -783,7 +944,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['offeringId'],
     },
     run: (client, args) =>
-      client.get(`/products/${encodeURIComponent(require(args, 'offeringId'))}/brain`, {
+      client.get(`/products/${seg(args, 'offeringId')}/brain`, {
         slug: str(args, 'slug'),
       }),
   },
@@ -811,7 +972,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['offeringId', 'files'],
     },
     run: (client, args) =>
-      client.put(`/products/${encodeURIComponent(require(args, 'offeringId'))}/brain`, {
+      client.put(`/products/${seg(args, 'offeringId')}/brain`, {
         files: args.files && typeof args.files === 'object' ? args.files : {},
         ...(str(args, 'slug') ? { slug: str(args, 'slug') } : {}),
       }),
@@ -832,7 +993,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['id'],
     },
     run: (client, args) =>
-      client.patch!(`/buyer-leads/${encodeURIComponent(require(args, 'id'))}`, {
+      client.patch!(`/buyer-leads/${seg(args, 'id')}`, {
         ...(str(args, 'status') ? { status: str(args, 'status') } : {}),
         ...(typeof args.replyDraft === 'string' ? { replyDraft: args.replyDraft } : {}),
       }),
@@ -872,7 +1033,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['campaignId'],
     },
     run: (client, args) =>
-      client.post(`/campaigns/${encodeURIComponent(require(args, 'campaignId'))}/discover/leads`, {
+      client.post(`/campaigns/${seg(args, 'campaignId')}/discover/leads`, {
         ...(Array.isArray(args.sources) ? { sources: args.sources } : {}),
         ...(str(args, 'industry') ? { industry: str(args, 'industry') } : {}),
         ...(str(args, 'country') ? { country: str(args, 'country') } : {}),
@@ -939,7 +1100,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       'crowded), revenue its sources quote, matching launches (rivals), and every post that asked, with links.',
     readOnly: true,
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-    run: (client, args) => client.get(`/ideas/${encodeURIComponent(str(args, 'id') as string)}`),
+    run: (client, args) => client.get(`/ideas/${seg(args, 'id')}`),
   },
   {
     name: 'scan_ideas',
@@ -1003,8 +1164,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       'opens its build intake with the idea filled in. Marks the idea "building".',
     readOnly: false,
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-    run: (client, args) =>
-      client.post(`/ideas/${encodeURIComponent(str(args, 'id') as string)}/build`, {}),
+    run: (client, args) => client.post(`/ideas/${seg(args, 'id')}/build`, {}),
   },
   {
     name: 'list_audience_watches',
@@ -1148,8 +1308,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { jobPostId: { type: 'string' } },
       required: ['jobPostId'],
     },
-    run: (client, args) =>
-      client.post(`/job-posts/${encodeURIComponent(require(args, 'jobPostId'))}/resolve`, {}),
+    run: (client, args) => client.post(`/job-posts/${seg(args, 'jobPostId')}/resolve`, {}),
   },
   {
     name: 'promote_job_post_contact',
@@ -1169,7 +1328,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
     run: (client, args) =>
       client.post(
-        `/job-posts/${encodeURIComponent(require(args, 'jobPostId'))}/contacts/${encodeURIComponent(require(args, 'contactId'))}/promote`,
+        `/job-posts/${seg(args, 'jobPostId')}/contacts/${seg(args, 'contactId')}/promote`,
         str(args, 'campaignId') ? { campaignId: str(args, 'campaignId') } : {},
       ),
   },
@@ -1192,7 +1351,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['jobPostId'],
     },
     run: async (client, args) => {
-      const path = `/job-posts/${encodeURIComponent(require(args, 'jobPostId'))}`;
+      const path = `/job-posts/${seg(args, 'jobPostId')}`;
       if (args.remove === true) {
         if (!client.delete) throw new Error('this client cannot delete');
         return client.delete(path);
@@ -1219,9 +1378,9 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['personId'],
     },
     run: async (client, args) => {
-      const result = (await client.get(
-        `/people/${encodeURIComponent(require(args, 'personId'))}/openprofile.md`,
-      )) as { raw?: string };
+      const result = (await client.get(`/people/${seg(args, 'personId')}/openprofile.md`)) as {
+        raw?: string;
+      };
       return { markdown: result.raw ?? '' };
     },
   },
@@ -1294,7 +1453,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['personId', 'public'],
     },
     run: (client, args) =>
-      client.post(`/people/${encodeURIComponent(require(args, 'personId'))}/openprofile/publish`, {
+      client.post(`/people/${seg(args, 'personId')}/openprofile/publish`, {
         public: args.public === true,
       }),
   },
@@ -1349,8 +1508,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { mailboxId: { type: 'string', description: 'The id from list_mailboxes.' } },
       required: ['mailboxId'],
     },
-    run: (client, args) =>
-      client.get(`/mailboxes/${encodeURIComponent(require(args, 'mailboxId'))}/dns`),
+    run: (client, args) => client.get(`/mailboxes/${seg(args, 'mailboxId')}/dns`),
   },
   {
     name: 'suppress',
@@ -1363,14 +1521,18 @@ export const TOOLS: readonly ToolDefinition[] = [
       type: 'object',
       properties: {
         personId: { type: 'string' },
-        reason: { type: 'string' },
+        reason: {
+          type: 'string',
+          enum: ['do_not_contact', 'consumer_opt_out', 'customer_request', 'complaint'],
+          description: 'consumer_opt_out when they asked themselves. Default do_not_contact.',
+        },
       },
       required: ['personId'],
     },
     run: (client, args) =>
       client.post('/suppressions', {
-        personId: require(args, 'personId'),
-        reason: str(args, 'reason') ?? 'requested by an agent',
+        matchKeys: [`person:${require(args, 'personId')}`],
+        reason: str(args, 'reason') ?? 'do_not_contact',
       }),
   },
   {
@@ -1397,7 +1559,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['campaignId'],
     },
     run: (client, args) =>
-      client.post(`/autogtm/campaigns/${encodeURIComponent(require(args, 'campaignId'))}/leads`, {
+      client.post(`/autogtm/campaigns/${seg(args, 'campaignId')}/leads`, {
         ...(Array.isArray(args.leads) ? { leads: args.leads } : {}),
         // Untrimmed: the file's own line endings are part of the CSV.
         ...(typeof args.csv === 'string' && args.csv.trim() ? { csv: args.csv } : {}),
@@ -1417,8 +1579,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { taskId: { type: 'string' } },
       required: ['taskId'],
     },
-    run: (client, args) =>
-      client.get(`/autogtm/campaigns/import/${encodeURIComponent(require(args, 'taskId'))}/report`),
+    run: (client, args) => client.get(`/autogtm/campaigns/import/${seg(args, 'taskId')}/report`),
   },
   {
     name: 'list_screened_leads',
@@ -1438,7 +1599,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
     run: (client, args) =>
       client.get(
-        `/autogtm/campaigns/${encodeURIComponent(require(args, 'campaignId'))}/screened`,
+        `/autogtm/campaigns/${seg(args, 'campaignId')}/screened`,
         args.includeAllowed === true ? { include_allowed: 'true' } : {},
       ),
   },
@@ -1455,7 +1616,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['personId', 'allow'],
     },
     run: (client, args) =>
-      client.post(`/autogtm/leads/${encodeURIComponent(require(args, 'personId'))}/screening`, {
+      client.post(`/autogtm/leads/${seg(args, 'personId')}/screening`, {
         allow: args.allow === true,
       }),
   },
@@ -1478,7 +1639,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['campaignId'],
     },
     run: async (client, args) => {
-      const base = `/autogtm/campaigns/${encodeURIComponent(require(args, 'campaignId'))}`;
+      const base = `/autogtm/campaigns/${seg(args, 'campaignId')}`;
       await client.post(
         `${base}/enrich`,
         typeof args.maxSearches === 'number' ? { max_searches: args.maxSearches } : {},
@@ -1498,10 +1659,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { campaignId: { type: 'string' } },
       required: ['campaignId'],
     },
-    run: (client, args) =>
-      client.get(
-        `/autogtm/campaigns/${encodeURIComponent(require(args, 'campaignId'))}/enrichment`,
-      ),
+    run: (client, args) => client.get(`/autogtm/campaigns/${seg(args, 'campaignId')}/enrichment`),
   },
   {
     name: 'get_campaign_accounts',
@@ -1516,8 +1674,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { campaignId: { type: 'string' } },
       required: ['campaignId'],
     },
-    run: (client, args) =>
-      client.get(`/autogtm/campaigns/${encodeURIComponent(require(args, 'campaignId'))}/accounts`),
+    run: (client, args) => client.get(`/autogtm/campaigns/${seg(args, 'campaignId')}/accounts`),
   },
   {
     name: 'get_list_health',
@@ -1532,10 +1689,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { campaignId: { type: 'string' } },
       required: ['campaignId'],
     },
-    run: (client, args) =>
-      client.get(
-        `/autogtm/campaigns/${encodeURIComponent(require(args, 'campaignId'))}/list-health`,
-      ),
+    run: (client, args) => client.get(`/autogtm/campaigns/${seg(args, 'campaignId')}/list-health`),
   },
   {
     name: 'list_inbox',
@@ -1584,7 +1738,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { personId: { type: 'string' } },
       required: ['personId'],
     },
-    run: (client, args) => client.get(`/inbox/${require(args, 'personId')}`),
+    run: (client, args) => client.get(`/inbox/${seg(args, 'personId')}`),
   },
   {
     name: 'save_inbox_follow_up',
@@ -1606,7 +1760,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['personId', 'ownerUserId', 'dueDate', 'nextAction', 'revision'],
     },
     run: (client, args) =>
-      client.put(`/inbox/${encodeURIComponent(require(args, 'personId'))}/follow-up`, {
+      client.put(`/inbox/${seg(args, 'personId')}/follow-up`, {
         ownerUserId: args.ownerUserId,
         dueDate: args.dueDate,
         nextAction: args.nextAction,
@@ -1632,7 +1786,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['personId', 'text'],
     },
     run: (client, args) =>
-      client.post(`/inbox/${require(args, 'personId')}/reply`, {
+      client.post(`/inbox/${seg(args, 'personId')}/reply`, {
         text: require(args, 'text'),
         ...(str(args, 'subject') ? { subject: str(args, 'subject') } : {}),
       }),
@@ -1694,8 +1848,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { webhookId: { type: 'string', description: 'The endpoint id (whk_...).' } },
       required: ['webhookId'],
     },
-    run: (client, args) =>
-      client.post(`/webhooks/${encodeURIComponent(require(args, 'webhookId'))}/test`, {}),
+    run: (client, args) => client.post(`/webhooks/${seg(args, 'webhookId')}/test`, {}),
   },
   {
     name: 'rotate_webhook_secret',
@@ -1709,8 +1862,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { webhookId: { type: 'string', description: 'The endpoint id (whk_...).' } },
       required: ['webhookId'],
     },
-    run: (client, args) =>
-      client.post(`/webhooks/${encodeURIComponent(require(args, 'webhookId'))}/rotate`, {}),
+    run: (client, args) => client.post(`/webhooks/${seg(args, 'webhookId')}/rotate`, {}),
   },
   {
     name: 'remove_webhook',
@@ -1724,7 +1876,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
     run: (client, args) => {
       if (!client.delete) throw new Error('this client cannot delete');
-      return client.delete(`/webhooks/${encodeURIComponent(require(args, 'webhookId'))}`);
+      return client.delete(`/webhooks/${seg(args, 'webhookId')}`);
     },
   },
   {
@@ -1870,11 +2022,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { offeringId: { type: 'string' } },
       required: ['offeringId'],
     },
-    run: (client, args) =>
-      client.post(
-        `/content-radar/radars/${encodeURIComponent(require(args, 'offeringId'))}/scan`,
-        {},
-      ),
+    run: (client, args) => client.post(`/content-radar/radars/${seg(args, 'offeringId')}/scan`, {}),
   },
   {
     name: 'list_content_references',
@@ -2003,14 +2151,11 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['referenceId'],
     },
     run: (client, args) =>
-      client.post(
-        `/content-radar/references/${encodeURIComponent(require(args, 'referenceId'))}/create`,
-        {
-          ...(str(args, 'offeringId') ? { offeringId: str(args, 'offeringId') } : {}),
-          ...(Array.isArray(args.networks) ? { networks: args.networks } : {}),
-          ...(Array.isArray(args.formats) ? { formats: args.formats } : {}),
-        },
-      ),
+      client.post(`/content-radar/references/${seg(args, 'referenceId')}/create`, {
+        ...(str(args, 'offeringId') ? { offeringId: str(args, 'offeringId') } : {}),
+        ...(Array.isArray(args.networks) ? { networks: args.networks } : {}),
+        ...(Array.isArray(args.formats) ? { formats: args.formats } : {}),
+      }),
   },
   {
     name: 'follow_content_account',
@@ -2110,7 +2255,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['campaignId'],
     },
     run: async (client, args) => {
-      const path = `/campaigns/${encodeURIComponent(require(args, 'campaignId'))}`;
+      const path = `/campaigns/${seg(args, 'campaignId')}`;
       if (str(args, 'sourceUrl') || Array.isArray(args.postNetworks)) {
         if (!client.patch) throw new Error('this client cannot edit campaigns');
         await client.patch(path, {
@@ -2148,7 +2293,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
     run: (client, args) =>
       client.post(
-        `/link-posts/${encodeURIComponent(require(args, 'id'))}/regenerate`,
+        `/link-posts/${seg(args, 'id')}/regenerate`,
         str(args, 'notes') ? { notes: str(args, 'notes') } : {},
       ),
   },
@@ -2169,7 +2314,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['id', 'outcome'],
     },
     run: (client, args) => {
-      const id = encodeURIComponent(require(args, 'id'));
+      const id = seg(args, 'id');
       return require(args, 'outcome') === 'skipped'
         ? client.post(`/link-posts/${id}/skip`, {})
         : client.post(
@@ -2196,7 +2341,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['personId'],
     },
     run: (client, args) => {
-      const path = `/people/${encodeURIComponent(require(args, 'personId'))}/site-audit`;
+      const path = `/people/${seg(args, 'personId')}/site-audit`;
       return args.refresh === true ? client.post(path, {}) : client.get(path);
     },
   },
@@ -2238,8 +2383,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { workflowId: { type: 'string' } },
       required: ['workflowId'],
     },
-    run: (client, args) =>
-      client.get(`/workflows/${encodeURIComponent(require(args, 'workflowId'))}`),
+    run: (client, args) => client.get(`/workflows/${seg(args, 'workflowId')}`),
   },
   {
     name: 'create_workflow',
@@ -2279,7 +2423,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
     run: (client, args) => {
       if (!client.patch) throw new Error('this client cannot edit');
-      return client.patch(`/workflows/${encodeURIComponent(require(args, 'workflowId'))}`, {
+      return client.patch(`/workflows/${seg(args, 'workflowId')}`, {
         instruction: require(args, 'instruction'),
       });
     },
@@ -2297,8 +2441,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { workflowId: { type: 'string' } },
       required: ['workflowId'],
     },
-    run: (client, args) =>
-      client.post(`/workflows/${encodeURIComponent(require(args, 'workflowId'))}/dry-run`, {}),
+    run: (client, args) => client.post(`/workflows/${seg(args, 'workflowId')}/dry-run`, {}),
   },
   {
     name: 'publish_workflow',
@@ -2310,8 +2453,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { workflowId: { type: 'string' } },
       required: ['workflowId'],
     },
-    run: (client, args) =>
-      client.post(`/workflows/${encodeURIComponent(require(args, 'workflowId'))}/publish`, {}),
+    run: (client, args) => client.post(`/workflows/${seg(args, 'workflowId')}/publish`, {}),
   },
   {
     name: 'run_workflow',
@@ -2326,8 +2468,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { workflowId: { type: 'string' } },
       required: ['workflowId'],
     },
-    run: (client, args) =>
-      client.post(`/workflows/${encodeURIComponent(require(args, 'workflowId'))}/run`, {}),
+    run: (client, args) => client.post(`/workflows/${seg(args, 'workflowId')}/run`, {}),
   },
   {
     name: 'pause_workflow',
@@ -2339,8 +2480,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { workflowId: { type: 'string' } },
       required: ['workflowId'],
     },
-    run: (client, args) =>
-      client.post(`/workflows/${encodeURIComponent(require(args, 'workflowId'))}/pause`, {}),
+    run: (client, args) => client.post(`/workflows/${seg(args, 'workflowId')}/pause`, {}),
   },
   {
     name: 'resume_workflow',
@@ -2352,8 +2492,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { workflowId: { type: 'string' } },
       required: ['workflowId'],
     },
-    run: (client, args) =>
-      client.post(`/workflows/${encodeURIComponent(require(args, 'workflowId'))}/resume`, {}),
+    run: (client, args) => client.post(`/workflows/${seg(args, 'workflowId')}/resume`, {}),
   },
   {
     name: 'list_workflow_runs',
@@ -2368,7 +2507,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['workflowId'],
     },
     run: (client, args) => {
-      const base = `/workflows/${encodeURIComponent(require(args, 'workflowId'))}/runs`;
+      const base = `/workflows/${seg(args, 'workflowId')}/runs`;
       const runId = str(args, 'runId');
       return client.get(runId ? `${base}/${encodeURIComponent(runId)}` : base);
     },
@@ -2384,10 +2523,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['workflowId', 'runId'],
     },
     run: (client, args) =>
-      client.post(
-        `/workflows/${encodeURIComponent(require(args, 'workflowId'))}/runs/${encodeURIComponent(require(args, 'runId'))}/cancel`,
-        {},
-      ),
+      client.post(`/workflows/${seg(args, 'workflowId')}/runs/${seg(args, 'runId')}/cancel`, {}),
   },
   {
     name: 'redeem_credit_code',
@@ -2558,9 +2694,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       if (!['accept', 'decline', 'withdraw'].includes(response)) {
         throw new Error('response is accept, decline or withdraw');
       }
-      return client.post(
-        `/intros/requests/${encodeURIComponent(require(args, 'requestId'))}/${response}`,
-      );
+      return client.post(`/intros/requests/${seg(args, 'requestId')}/${response}`);
     },
   },
   // ------------------------------------------------------------------ crm
@@ -2625,7 +2759,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { dealId: { type: 'string' } },
       required: ['dealId'],
     },
-    run: (client, args) => client.get(`/crm/deals/${require(args, 'dealId')}`),
+    run: (client, args) => client.get(`/crm/deals/${seg(args, 'dealId')}`),
   },
   {
     name: 'save_deal',
@@ -2672,7 +2806,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       if (!dealId) return client.post('/crm/deals', body);
       delete body.note;
       if (!client.patch) throw new Error('this client cannot PATCH');
-      return client.patch(`/crm/deals/${dealId}`, body);
+      return client.patch(`/crm/deals/${seg(args, 'dealId')}`, body);
     },
   },
   {
@@ -2694,7 +2828,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['dealId', 'body'],
     },
     run: (client, args) =>
-      client.post(`/crm/deals/${require(args, 'dealId')}/activities`, {
+      client.post(`/crm/deals/${seg(args, 'dealId')}/activities`, {
         kind: str(args, 'kind') ?? 'note',
         body: require(args, 'body'),
         ...(str(args, 'occurredAt') ? { occurredAt: str(args, 'occurredAt') } : {}),
@@ -2749,7 +2883,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
     run: (client, args) => {
       if (!client.patch) throw new Error('this client cannot PATCH');
-      return client.patch(`/crm/reminders/${require(args, 'reminderId')}`, {
+      return client.patch(`/crm/reminders/${seg(args, 'reminderId')}`, {
         done: args.done !== false,
       });
     },
@@ -2834,9 +2968,82 @@ export const TOOLS: readonly ToolDefinition[] = [
       properties: { bookingId: { type: 'string' } },
       required: ['bookingId'],
     },
-    run: (client, args) => client.post(`/calendar/bookings/${require(args, 'bookingId')}/cancel`),
+    run: (client, args) => client.post(`/calendar/bookings/${seg(args, 'bookingId')}/cancel`),
   },
 ];
+
+/**
+ * Tools whose effect cannot be taken back: a message that leaves, a person who
+ * can never be contacted again, a row or a secret that is gone.
+ */
+const DESTRUCTIVE: ReadonlySet<string> = new Set([
+  'approve',
+  'reply_to_thread',
+  'suppress',
+  'cancel_booking',
+  'cancel_workflow_run',
+  'remove_webhook',
+  'rotate_webhook_secret',
+  'unfollow_content_account',
+  'update_job_post',
+  'respond_to_intro',
+]);
+
+/** Tools that act on, or read from, something beyond the workspace. */
+const OUTSIDE: ReadonlySet<string> = new Set([
+  'approve',
+  'reply_to_thread',
+  'cancel_booking',
+  'share_link',
+  'check_mailbox_dns',
+  'customers_behind',
+  'create_campaign',
+  'set_campaign_status',
+  'start_product_campaigns',
+  'publish_workflow',
+  'run_workflow',
+  'resume_workflow',
+  'run_planner',
+  'set_planner',
+  'add_prospect',
+  'add_people_from_social',
+  'pick_imported_leads',
+  'enrich_campaign_leads',
+  'get_site_audit',
+  'create_buyer_lead_monitor',
+  'update_buyer_lead_monitor',
+  'scan_buyer_lead_monitor',
+  'preview_buyer_conversations',
+  'campaign_hubs',
+  'watch_audience',
+  'scan_ideas',
+  'build_idea',
+  'search_job_posts',
+  'add_job_posts',
+  'find_job_post_contacts',
+  'publish_openprofile',
+  'update_openprofile',
+  'add_webhook',
+  'test_webhook',
+  'draft_posts_from_link',
+  'regenerate_link_post',
+  'set_campaign_source',
+  'scan_content_radar',
+  'add_content_reference',
+  'follow_content_account',
+  'set_intro_card',
+  'request_intro',
+  'respond_to_intro',
+  'set_booking_page',
+]);
+
+export function isDestructive(tool: ToolDefinition): boolean {
+  return !tool.readOnly && DESTRUCTIVE.has(tool.name);
+}
+
+export function reachesOutside(tool: ToolDefinition): boolean {
+  return OUTSIDE.has(tool.name);
+}
 
 export function toolByName(name: string): ToolDefinition | undefined {
   return TOOLS.find((tool) => tool.name === name);
