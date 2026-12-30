@@ -3895,6 +3895,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
 
     const person = await repo.getPerson(db, personId);
     if (!person || person.status === 'deleted') throw ApiError.notFound('person');
+    if (!(await repo.workspaceHoldsPerson(db, personId, actor.workspaceId)))
+      throw ApiError.notFound('person');
 
     const [
       identities,
@@ -3969,7 +3971,11 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
   });
 
   api.get('/people/:id/identities', async (c) => {
-    const identities = await repo.listIdentities(c.get('db'), c.req.param('id'));
+    const db = c.get('db');
+    const personId = c.req.param('id');
+    if (!(await repo.workspaceHoldsPerson(db, personId, c.get('actor').workspaceId)))
+      throw ApiError.notFound('person');
+    const identities = await repo.listIdentities(db, personId);
     return c.json({ identities });
   });
 
@@ -3999,6 +4005,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
 
     const person = await repo.getPerson(db, personId);
     if (!person) throw ApiError.notFound('person');
+    if (!(await repo.workspaceHoldsPerson(db, personId, actor.workspaceId)))
+      throw ApiError.notFound('person');
 
     const contact = await repo.resolveContactAddress(db, personId);
     const at = body.occurredAt ?? now();
@@ -4068,6 +4076,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
 
     const person = await repo.getPerson(db, personId);
     if (!person) throw ApiError.notFound('person');
+    if (!(await repo.workspaceHoldsPerson(db, personId, actor.workspaceId)))
+      throw ApiError.notFound('person');
 
     return c.json({
       personId,
@@ -4092,6 +4102,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
     const body = await parseBody(c.req.raw, decideEmailCandidateSchema);
     const person = await repo.getPerson(db, personId);
     if (!person) throw ApiError.notFound('person');
+    if (!(await repo.workspaceHoldsPerson(db, personId, actor.workspaceId)))
+      throw ApiError.notFound('person');
 
     const result = await confirmCandidate(db, {
       workspaceId: actor.workspaceId,
@@ -4125,6 +4137,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
 
     const body = await parseBody(c.req.raw, decideEmailCandidateSchema);
 
+    if (!(await repo.workspaceHoldsPerson(db, personId, actor.workspaceId)))
+      throw ApiError.notFound('person');
     const rejected = await rejectCandidate(db, {
       workspaceId: actor.workspaceId,
       personId,
@@ -4175,6 +4189,8 @@ export function createApp(options: AppOptions): Hono<AppEnv> {
 
     const person = await repo.getPerson(db, personId);
     if (!person) throw ApiError.notFound('person');
+    if (!(await repo.workspaceHoldsPerson(db, personId, actor.workspaceId)))
+      throw ApiError.notFound('person');
 
     const matchKeys = await repo.suppressionKeysForPerson(db, personId);
     const suppressionId = newId('suppression');
