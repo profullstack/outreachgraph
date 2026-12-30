@@ -92,6 +92,35 @@ export async function getPerson(db: Client, personId: string): Promise<PersonRow
   return queryOne<PersonRow>(db, 'SELECT * FROM people WHERE id = ?', [personId]);
 }
 
+/**
+ * Whether this workspace holds this person: in a campaign, imported, screened, talked to or in a
+ * deal. People are one shared table, so any route that takes a person's id has to ask this before
+ * it shows, changes or erases them. Most imported leads are in no campaign yet.
+ */
+export async function workspaceHoldsPerson(
+  db: Client,
+  personId: string,
+  workspaceId: string,
+): Promise<boolean> {
+  const tables = [
+    'campaign_people',
+    'person_emails',
+    'person_consent',
+    'lead_screens',
+    'interactions',
+    'recommendations',
+    'crm_deals',
+  ];
+  const row = await queryOne<{ held: number }>(
+    db,
+    `SELECT 1 AS held WHERE ${tables
+      .map((t) => `EXISTS (SELECT 1 FROM ${t} WHERE person_id = ? AND workspace_id = ?)`)
+      .join(' OR ')}`,
+    tables.flatMap(() => [personId, workspaceId]),
+  );
+  return row !== undefined;
+}
+
 export async function getWorkspace(db: Client, workspaceId: string) {
   return queryOne<{
     id: string;

@@ -17,6 +17,7 @@ import {
   type StoredSiteAudit,
 } from '@outreachgraph/pipeline';
 import { ApiError, type AppEnv } from './context';
+import { workspaceHoldsPerson } from './repository';
 
 export interface PersonSiteAudit {
   readonly company: { readonly id: string; readonly name: string; readonly domain: string | null };
@@ -49,6 +50,8 @@ export function personSiteAuditRoutes(): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
 
   router.get('/:id/site-audit', async (c) => {
+    if (!(await workspaceHoldsPerson(c.get('db'), c.req.param('id'), c.get('actor').workspaceId)))
+      throw ApiError.notFound('person');
     const result = await siteAuditForPerson(c.get('db'), c.req.param('id'));
     if (!result) throw ApiError.notFound('company for this person');
     return c.json(result);
@@ -57,6 +60,8 @@ export function personSiteAuditRoutes(): Hono<AppEnv> {
   /** Queue a fresh audit now, even if the last one is recent. */
   router.post('/:id/site-audit', async (c) => {
     const actor = c.get('actor');
+    if (!(await workspaceHoldsPerson(c.get('db'), c.req.param('id'), c.get('actor').workspaceId)))
+      throw ApiError.notFound('person');
     const result = await siteAuditForPerson(c.get('db'), c.req.param('id'));
     if (!result) throw ApiError.notFound('company for this person');
     if (!result.auditable) {
