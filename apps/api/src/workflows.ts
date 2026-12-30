@@ -100,7 +100,7 @@ import {
   setCampaignLimits,
   setCampaignStatus,
 } from './campaigns';
-import { ApiError, canApprove, type AppEnv, type RequestActor } from './context';
+import { ApiError, canApprove, refuseUnattended, type AppEnv, type RequestActor } from './context';
 import * as repo from './repository';
 
 export interface WorkflowDeps {
@@ -1631,8 +1631,54 @@ export function workflowRoutes(deps: WorkflowRouteDeps): Hono<AppEnv> {
   /** Autopilot carries the same gate here as it does on a campaign. */
   async function gateAutopilot(db: Client, actor: RequestActor, definition: WorkflowDefinition) {
     if (wantsAutopilot(definition)) {
+      refuseUnattended(actor, 'a workflow that sends without approval');
       await deps.requireVerifiedEmail(db, actor, 'turning on autopilot for a workflow');
     }
+  }
+
+  /**
+   * Publishing, resuming and running all write the workflow's sending limits
+   * onto its campaign. From a chat app that may lower them, never raise them.
+   */
+  async function refuseWiderLimits(
+    db: Client,
+    actor: RequestActor,
+    row: WorkflowRow,
+    definition: WorkflowDefinition,
+  ): Promise<void> {
+    if (actor.credential !== 'oauth' || !row.campaign_id) return;
+    const campaign = await queryOne<{ budget_json: string | null }>(
+      db,
+      'SELECT budget_json FROM campaigns WHERE id = ? AND workspace_id = ?',
+      [row.campaign_id, actor.workspaceId],
+    );
+    const held = JSON.parse(campaign?.budget_json || '{}') as Record<string, unknown>;
+    const send = definition.nodes.find((n) => n.type === 'send')?.config;
+    const verify = definition.nodes.find((n) => n.type === 'verify_contact')?.config;
+    const wider = (now: unknown, next: unknown) => typeof now === 'number' && Number(next) > now;
+    if (
+      wider(held.maxActionsPerDay, send?.dailyLimit) ||
+      wider(held.maxActionsPerAddressPerWeek, send?.maxPerAddressPerWeek) ||
+      wider(held.allowSharedInbox, verify?.allowSharedInbox === true ? 1 : 0)
+    ) {
+      refuseUnattended(actor, 'raising the sending limits of a campaign');
+    }
+  }
+
+  async function alreadyUnattended(
+    db: Client,
+    actor: RequestActor,
+    row: WorkflowRow,
+    definition: WorkflowDefinition,
+  ): Promise<boolean> {
+    if (actor.credential !== 'oauth' || !wantsAutopilot(definition)) return false;
+    if (row.status !== 'active' || !row.campaign_id) return false;
+    const campaign = await queryOne<{ approval_mode: string; status: string }>(
+      db,
+      'SELECT approval_mode, status FROM campaigns WHERE id = ? AND workspace_id = ?',
+      [row.campaign_id, actor.workspaceId],
+    );
+    return campaign?.approval_mode === 'trusted_automation' && campaign.status === 'active';
   }
 
   router.get('/templates', async (c) => {
@@ -1883,6 +1929,7 @@ export function workflowRoutes(deps: WorkflowRouteDeps): Hono<AppEnv> {
     const row = await load(db, actor, c.req.param('id'));
     const definition = definitionOf(row.definition_json);
     await gateAutopilot(db, actor, definition);
+    await refuseWiderLimits(db, actor, row, definition);
 
     // Never run: due now. Run before: back to its own slot.
     const next = !row.last_run_at ? clock() : nextWorkflowRunAt(definition.schedule, clock());
@@ -1928,6 +1975,7 @@ export function workflowRoutes(deps: WorkflowRouteDeps): Hono<AppEnv> {
     const definition = await publishedDefinition(db, row);
     if (!definition) throw ApiError.conflict('publish the workflow first');
     await gateAutopilot(db, actor, definition);
+    await refuseWiderLimits(db, actor, row, definition);
     const scheduled = !['manual', 'event'].includes(definition.schedule.kind);
     const next = nextWorkflowRunAt(definition.schedule, clock());
     await db.execute({
@@ -1958,7 +2006,12 @@ export function workflowRoutes(deps: WorkflowRouteDeps): Hono<AppEnv> {
     const row = await load(db, actor, c.req.param('id'));
     const definition = await publishedDefinition(db, row);
     if (!definition) throw ApiError.conflict('publish the workflow before running it');
-    await gateAutopilot(db, actor, definition);
+    // A run puts autopilot where the published version says. For a chat app that
+    // is fine only when the person already has it on: then it changes nothing.
+    if (!(await alreadyUnattended(db, actor, row, definition))) {
+      await gateAutopilot(db, actor, definition);
+    }
+    await refuseWiderLimits(db, actor, row, definition);
     // Asynchronous unless asked: a run outlives any proxy's request timeout.
     const wait = c.req.query('wait') === '1';
     const outcome = await runWorkflow(db, deps, row, 'manual', { background: !wait });

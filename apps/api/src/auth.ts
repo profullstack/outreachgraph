@@ -764,6 +764,12 @@ export async function resetPassword(
       args: [passwordHash, stamp, stamp, row.user_id],
     },
     { sql: 'DELETE FROM sessions WHERE user_id = ?', args: [row.user_id] },
+    // Chat apps connected at /mcp too: whoever had the old password may have
+    // connected one.
+    {
+      sql: 'UPDATE mcp_oauth_grants SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+      args: [stamp, row.user_id],
+    },
   ]);
 
   return { userId: row.user_id, email: row.email };

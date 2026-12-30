@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@logicsrc/openaccess": "^0.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@outreachgraph/ai": "workspace:*",
     "@outreachgraph/contracts": "workspace:*",
     "@outreachgraph/db": "workspace:*",

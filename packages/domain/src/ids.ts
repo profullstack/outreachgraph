@@ -71,6 +71,9 @@ export const ID_PREFIXES = {
   // enumerate who a workspace has written to.
   trackedLink: 'tlk',
   apiKey: 'key',
+  // A chat app registered at /mcp, and one person's connection to it.
+  mcpClient: 'mcc',
+  mcpGrant: 'mcg',
   unsubscribe: 'uns',
   linkClick: 'clk',
   // Public for the same reason a tracked link's id is: it is the token in the

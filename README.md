@@ -81,6 +81,9 @@ is an HTTP call that re-runs the deterministic policy engine, the engine fails
 closed, and the process holds no database handle — so there is no faster path a
 persuasive caller can be pointed at.
 
+The same tools are hosted for ChatGPT and Claude at `https://outreachgraph.com/mcp`,
+with OAuth sign-in. See [docs/mcp.md](docs/mcp.md).
+
 No API keys are needed. The pipeline runs end to end on a deterministic
 fixture provider, so a fresh checkout works with an empty `.env`.
 

@@ -41,6 +41,14 @@ export const DEFAULT_THROTTLES = {
   deviceStart: { max: 15, windowMs: HOUR },
   deviceApprove: { max: 20, windowMs: HOUR },
   devicePoll: { max: 200, windowMs: HOUR },
+  /** Per IP. ChatGPT and Claude register from shared addresses, once a connection. */
+  mcpRegister: { max: 60, windowMs: HOUR },
+  /** Per IP, and theirs are shared: one exchange an hour per connected person. */
+  mcpToken: { max: 1200, windowMs: HOUR },
+  /** Per user. */
+  mcpApprove: { max: 30, windowMs: HOUR },
+  /** Per user: a chat model in a loop, not a person asking. */
+  mcpCall: { max: 120, windowMs: 60_000 },
   /** Per user. */
   verifyResend: { max: 5, windowMs: HOUR },
   /** Per workspace: four ValueSERP credits a search. */

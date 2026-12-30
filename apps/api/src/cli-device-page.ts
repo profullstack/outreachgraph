@@ -40,12 +40,15 @@ button { flex: 1; font-weight: 650; padding: 12px; border: 1px solid var(--borde
 .approve { background: #245dd7; border-color: #245dd7; color: white; }
 button:hover { filter: brightness(.94); }
 input:focus-visible, button:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+code { font-family: ui-monospace, Menlo, monospace; font-size: 14px; overflow-wrap: anywhere; }
+h2 { margin: 24px 0 8px; font-size: 17px; }
+ol { margin: 0 0 16px; padding-left: 20px; color: var(--muted); }
 a { color: var(--accent); text-underline-offset: 3px; }
 @media (max-width: 480px) { body { padding: 20px; } main { border: 0; padding: 8px; } }
 `;
 const styleHash = createHash('sha256').update(style).digest('base64');
 
-const escape = (value: string) =>
+export const escapeHtml = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 export function devicePage(message: string, status: 200 | 400 | 403 = 200, workspace?: string) {
@@ -57,7 +60,7 @@ export function devicePage(message: string, status: 200 | 400 | 403 = 200, works
         : 'Authorization not completed';
   const content =
     workspace !== undefined
-      ? `<section class="scope" aria-label="Permissions"><strong>${escape(workspace)}</strong><ul><li>Read products and campaigns</li><li>Create draft outreach</li></ul><p>Access expires in one hour. It cannot send messages, enable autopilot, or manage credentials.</p></section>
+      ? `<section class="scope" aria-label="Permissions"><strong>${escapeHtml(workspace)}</strong><ul><li>Read products and campaigns</li><li>Create draft outreach</li></ul><p>Access expires in one hour. It cannot send messages, enable autopilot, or manage credentials.</p></section>
       <form method="post" action="/api/v1/cli/device/approve">
         <label for="code">Device code</label>
         <input id="code" name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" placeholder="ABCDE-FGHIJ">
@@ -66,10 +69,21 @@ export function devicePage(message: string, status: 200 | 400 | 403 = 200, works
       : status !== 200
         ? '<a href="/api/v1/cli/device/approve">Try again</a>'
         : '';
+  return accountPage(title, message, content, status);
+}
+
+/** The card every signed-in approval page is drawn in. `content` is trusted HTML. */
+export function accountPage(
+  title: string,
+  message: string,
+  content: string,
+  status: 200 | 400 | 403 = 200,
+  head = '',
+) {
   return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="same-origin"><title>${title} · OutreachGraph</title><style>${style}</style></head><body><main>
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="same-origin">${head}<title>${title} · OutreachGraph</title><style>${style}</style></head><body><main>
       <div class="brand"><img src="/favicon.png" alt="" width="36" height="36">OutreachGraph</div>
-      <h1>${title}</h1><p${status !== 200 ? ' role="alert"' : ''}>${escape(message)}</p>${content}
+      <h1>${title}</h1><p${status !== 200 ? ' role="alert"' : ''}>${escapeHtml(message)}</p>${content}
     </main></body></html>`,
     {
       status,

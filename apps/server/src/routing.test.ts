@@ -22,6 +22,15 @@ describe('routesToApi', () => {
     }
   });
 
+  test('sends the MCP endpoint and its OAuth metadata to the API', () => {
+    expect(routesToApi('/mcp')).toBe(true);
+    expect(routesToApi('/.well-known/oauth-protected-resource')).toBe(true);
+    expect(routesToApi('/.well-known/oauth-protected-resource/mcp')).toBe(true);
+    expect(routesToApi('/.well-known/oauth-authorization-server')).toBe(true);
+    expect(routesToApi('/mcpx')).toBe(false);
+    expect(routesToApi('/.well-known/security.txt')).toBe(false);
+  });
+
   test('leaves pages to the web app', () => {
     expect(routesToApi('/')).toBe(false);
     expect(routesToApi('/approvals')).toBe(false);
