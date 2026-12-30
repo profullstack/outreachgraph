@@ -228,4 +228,39 @@ describe('auto-drafted intros', () => {
     const mailer = new RecordingMailer();
     expect(await sendIntroDigests(db, { mailer, now: at })).toBeGreaterThanOrEqual(1);
   });
+
+  test('a refused digest waits hours before the next try, not one tick', async () => {
+    seeded = await seedDatabase('intro-digest-refused');
+    const db = seeded.db;
+    await member(db, 'ada', {
+      name: 'CryptoPay',
+      category: 'payments',
+      value: 'Crypto payments checkout for online merchants.',
+      pain: 'Merchants losing payments to card processor bans.',
+    });
+    await member(db, 'bob', {
+      name: 'ShopKit',
+      category: 'payments',
+      value: 'Online merchants storefront with crypto payments checkout.',
+      pain: 'Merchants need crypto payments checkout for their store.',
+    });
+    await draftIntroCards(db);
+    let tries = 0;
+    const refusing = {
+      send: () => {
+        tries += 1;
+        return Promise.reject(new Error('Email budget exhausted in recipient-domain scope.'));
+      },
+    } as unknown as RecordingMailer;
+    const start = Date.parse('2026-11-20T00:00:00.000Z');
+    const tick = (minutes: number, mailer: RecordingMailer) =>
+      sendIntroDigests(db, { mailer, now: new Date(start + minutes * 60_000) });
+    await tick(0, refusing);
+    const first = tries;
+    expect(first).toBeGreaterThanOrEqual(1);
+    for (let m = 4; m < 360; m += 4) await tick(m, refusing);
+    expect(tries).toBe(first);
+    const mailer = new RecordingMailer();
+    expect(await tick(361, mailer)).toBe(first);
+  });
 });
