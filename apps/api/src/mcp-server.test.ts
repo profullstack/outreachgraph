@@ -435,6 +435,26 @@ describe('/mcp', () => {
     }
   });
 
+  test('a browser is sent to the docs, a program is not', async () => {
+    const { app } = await harness();
+    const get = (headers: Record<string, string>, method = 'GET') =>
+      app.request('/mcp', { method, headers });
+    const html = 'text/html,application/xhtml+xml,*/*;q=0.8';
+    const browser = await get({ accept: html });
+    expect(browser.status).toBe(302);
+    expect(browser.headers.get('location')).toEndWith('/docs/mcp.md');
+    for (const response of [
+      await get({ accept: 'text/event-stream' }),
+      await get({ accept: '*/*' }),
+      await get({}),
+      await get({ accept: html }, 'POST'),
+      await get({ accept: html, authorization: 'Bearer og_mcp_nope' }),
+    ]) {
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toContain('resource_metadata=');
+    }
+  });
+
   test('refuses an expired token, another audience, a revoked one and a refresh token', async () => {
     const { app, db, tokens, rpc } = await harness();
     const status = async (token: string) => (await rpc(token, 'tools/list')).status;

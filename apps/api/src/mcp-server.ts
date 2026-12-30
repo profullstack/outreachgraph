@@ -41,6 +41,7 @@ import { clientIp, type Throttles } from './throttle';
 
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const OAUTH = '/api/v1/oauth';
+const DOCS = 'https://github.com/profullstack/outreachgraph/blob/main/docs/mcp.md';
 
 const INSTRUCTIONS = [
   'OutreachGraph runs sales outreach for the connected workspace: campaigns find prospects, a',
@@ -81,7 +82,7 @@ export function mountMcp(app: Hono<AppEnv>, deps: McpDeps): void {
     bearer_methods_supported: ['header'],
     scopes_supported: SCOPES,
     resource_name: 'OutreachGraph',
-    resource_documentation: 'https://github.com/profullstack/outreachgraph/blob/main/docs/mcp.md',
+    resource_documentation: DOCS,
   };
   const authorizationServer = {
     issuer: deps.origin,
@@ -135,6 +136,17 @@ export function mountMcp(app: Hono<AppEnv>, deps: McpDeps): void {
 
   app.all('/mcp', async (c) => {
     const bearer = /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+    // Somebody opened the address in a browser: show them how to connect. An MCP
+    // client asks for JSON or an event stream, and needs the 401 to sign in.
+    if (
+      c.req.method === 'GET' &&
+      !c.req.header('authorization') &&
+      /\btext\/html\b/i.test(c.req.header('accept') ?? '')
+    ) {
+      c.header('cache-control', 'no-store');
+      c.header('vary', 'accept, authorization');
+      return c.redirect(DOCS, 302);
+    }
     if (!bearer) return refuse(401, 'Sign in to OutreachGraph to use this server');
     const session = await sessionFromToken(deps.db, bearer, resource);
     if (!session) return refuse(401, 'The access token is not valid here', 'invalid_token');
