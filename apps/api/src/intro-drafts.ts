@@ -256,6 +256,14 @@ async function sendToMember(
 }
 
 /**
+ * A digest that was refused (a mailbox at its daily limit, say) waits this long
+ * before it is tried again. The caller ticks every few minutes, and each try
+ * leaves a row in the email audit: one refused digest wrote 115 in a morning.
+ */
+const DIGEST_RETRY_MS = 6 * 60 * 60 * 1000;
+const digestRetryAt = new WeakMap<Client, Map<string, number>>();
+
+/**
  * The weekly match email, at most once a week per member, and only when
  * there is something to say. Returns how many went out.
  */
@@ -282,7 +290,10 @@ export async function sendIntroDigests(
 
   let sent = 0;
   const week = at.toISOString().slice(0, 10);
+  const retryAt = digestRetryAt.get(db) ?? new Map<string, number>();
+  digestRetryAt.set(db, retryAt);
   for (const member of members) {
+    if ((retryAt.get(member.user_id) ?? 0) > at.getTime()) continue;
     const link = `${appBase(options)}/intros`;
     const pending = await queryOne<{ n: number | bigint }>(
       db,
@@ -335,7 +346,10 @@ export async function sendIntroDigests(
         sql: 'UPDATE intro_cards SET match_mailed_at = ? WHERE user_id = ?',
         args: [at.toISOString(), member.user_id],
       });
+      retryAt.delete(member.user_id);
       sent += 1;
+    } else if (options.mailer) {
+      retryAt.set(member.user_id, at.getTime() + DIGEST_RETRY_MS);
     }
   }
   return sent;
